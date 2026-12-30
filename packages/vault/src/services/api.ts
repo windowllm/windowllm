@@ -295,6 +295,7 @@ export class VaultAPI {
    * Clear all vault data
    */
   async clear(): Promise<void> {
+    await this.encryption.lock();
     await this.storage.clear();
   }
 

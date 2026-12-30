@@ -125,7 +125,8 @@ npm run dev:examples        # the examples/ demos
 
 - **Key encryption**: saving a provider credential requires an unlocked vault.
   Use AES-256-GCM with the PBKDF2-derived key in `services/crypto.ts`. The master
-  key persists in IndexedDB for the iframe. Reject failed encryption before any
+  key and its 30-minute idle deadline share one IndexedDB record. Check it with
+  `VaultSession` before use. Restarts do not renew it. Reject failed encryption before any
   provider write. Keyless providers can be stored without a passphrase.
 - **postMessage**: always validate `event.origin` (browser-enforced); correlate by
   message id; never trust origin claims in the payload.

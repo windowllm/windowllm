@@ -58,9 +58,12 @@ const PROVIDER_INFO: Record<ProviderType, { name: string; description: string; b
   custom: { name: 'Custom', description: 'OpenAI-compatible API', browserDirect: false },
 };
 
+export const VAULT_LOCK_NOTICE =
+  'The vault locks after 30 minutes of inactivity. Closing the browser leaves it unlocked for the remaining time. Select Lock vault to lock it immediately.';
+
 interface VaultDashboardProps {
   readonly onNavigateHome?: () => void;
-  readonly onSignOut?: () => void;
+  readonly onSignOut?: () => Promise<void>;
   readonly runtime?: 'web' | 'extension';
 }
 
@@ -149,13 +152,19 @@ export function VaultDashboard({ onNavigateHome, onSignOut, runtime = 'web' }: V
                 <Button
                   variant="ghost"
                   size="sm"
-                  onClick={onSignOut}
+                  onClick={async () => {
+                    try {
+                      await onSignOut();
+                    } catch {
+                      setSaveError('Could not lock the vault. Try again before leaving this device.');
+                    }
+                  }}
                   aria-label="Lock vault"
                   title="Lock vault"
                   className="gap-1.5"
                 >
                   <LogOut className="h-4 w-4" />
-                  <span className="hidden sm:inline">Sign out</span>
+                  <span className="hidden sm:inline">Lock vault</span>
                 </Button>
               )}
             </div>
@@ -165,6 +174,7 @@ export function VaultDashboard({ onNavigateHome, onSignOut, runtime = 'web' }: V
 
       {/* Main Content */}
       <main className="container max-w-4xl mx-auto px-4 py-6 sm:px-6 sm:py-8">
+        {saveError && <p role="alert" className="text-sm text-red-400">{saveError}</p>}
         <Tabs defaultValue="providers" className="space-y-6">
           <TabsList className="grid w-full grid-cols-3">
             <TabsTrigger value="providers" className="gap-2">
@@ -193,8 +203,6 @@ export function VaultDashboard({ onNavigateHome, onSignOut, runtime = 'web' }: V
                 </CardHeader>
               </Card>
             )}
-
-            {saveError && <p role="alert" className="text-sm text-red-400">{saveError}</p>}
 
             {/* Provider list */}
             <div className="space-y-4">
@@ -907,6 +915,9 @@ function UnlockPopup({ returnTo }: { returnTo: string }) {
               placeholder={isSetUp ? 'Enter your passphrase' : 'At least 8 characters'}
               autoFocus
             />
+            <p className="text-xs text-muted-foreground">
+              {VAULT_LOCK_NOTICE}
+            </p>
             {!isSetUp && (
               <p className="text-xs text-muted-foreground">
                 This passphrase encrypts your API keys. Choose something memorable - if you forget it, you'll need to re-enter your API keys.
@@ -954,26 +965,23 @@ function VaultApp({ onNavigateHome }: { readonly onNavigateHome?: () => void }) 
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  // Check for restored session on mount
   useEffect(() => {
-    const checkSession = async () => {
-      // Check if encryption is set up
-      const setUp = await encryption.isSetUp();
-      setIsSetUp(setUp);
-
-      // Give the encryption module time to restore from IndexedDB
-      await new Promise(resolve => setTimeout(resolve, 100));
-
-      // Check if already unlocked (restored from IndexedDB)
-      if (!encryption.locked) {
-        setIsUnlocked(true);
-        getHandler()?.refreshAdapters();
-      }
+    let active = true;
+    const sync = async () => {
+      const setup = await encryption.isSetUp();
+      if (!active) return;
+      setIsSetUp(setup);
+      setIsUnlocked(setup && !encryption.locked);
+      setPassphrase('');
       setChecking(false);
     };
-
-    checkSession();
-  }, []);
+    const unsubscribe = encryption.subscribe(() => void sync());
+    void encryption.checkAndRestoreSession().then(sync);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [encryption]);
 
   const handleUnlock = async () => {
     setLoading(true);
@@ -1001,14 +1009,8 @@ function VaultApp({ onNavigateHome }: { readonly onNavigateHome?: () => void }) 
     setLoading(false);
   };
 
-  const handleLock = async () => {
-    await encryption.lock();
-    setIsUnlocked(false);
-    setPassphrase('');
-  };
-
   const handleSignOut = async () => {
-    await handleLock();
+    await encryption.lock();
     onNavigateHome?.();
   };
 
@@ -1064,6 +1066,7 @@ function VaultApp({ onNavigateHome }: { readonly onNavigateHome?: () => void }) 
               placeholder={isSetUp ? 'Enter your passphrase' : 'At least 8 characters'}
               autoFocus
             />
+            <p className="text-xs text-muted-foreground">{VAULT_LOCK_NOTICE}</p>
             {!isSetUp && (
               <p className="text-xs text-muted-foreground">
                 This passphrase encrypts your API keys locally. Choose something memorable - if you forget it, you'll need to re-enter your API keys.

@@ -11,7 +11,7 @@ import { Check, Loader2, Shield } from 'lucide-react';
 
 import './globals.css';
 
-import { VaultDashboard } from './main.js';
+import { VaultDashboard, VAULT_LOCK_NOTICE } from './main.js';
 import { Button } from './components/ui/button';
 import {
   Card,
@@ -165,6 +165,9 @@ function UnlockPopup({ onUnlock, onCancel }: UnlockPopupProps) {
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="space-y-2">
+            <p className="text-sm text-muted-foreground">
+              {VAULT_LOCK_NOTICE}
+            </p>
             <Label htmlFor="extension-vault-passphrase">
               {isSetUp ? 'Passphrase' : 'Create Passphrase'}
             </Label>
@@ -219,13 +222,25 @@ function ExtensionRoot() {
   const [vaultStatus, setVaultStatus] = useState<VaultStatus | null>(null);
 
   useEffect(() => {
-    Promise.all([
+    const encryption = getVaultEncryption();
+    let active = true;
+    const sync = async () => {
+      const isSetUp = await encryption.isSetUp();
+      if (active) setVaultStatus({ isSetUp, isLocked: encryption.locked });
+    };
+    const unsubscribe = encryption.subscribe(() => void sync());
+    void Promise.all([
       sendRuntimeMessage<{ pending?: PendingPopupRequest }>({ type: 'get_pending_popup' }),
-      sendRuntimeMessage<VaultStatus>({ type: 'vault_status' }),
-    ]).then(([pendingResult, status]) => {
+      encryption.checkAndRestoreSession(),
+    ]).then(([pendingResult]) => {
+      if (!active) return;
       setPendingRequest(pendingResult?.pending ?? null);
-      setVaultStatus(status ?? { isSetUp: false, isLocked: false });
+      void sync();
     });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, []);
 
   const sendPopupResult = useCallback(async (result: boolean) => {
@@ -257,8 +272,7 @@ function ExtensionRoot() {
   }, [pendingRequest, sendPopupResult]);
 
   const handleLock = useCallback(async () => {
-    await sendRuntimeMessage({ type: 'lock_vault' });
-    setVaultStatus({ isSetUp: true, isLocked: true });
+    await getVaultEncryption().lock();
   }, []);
 
   if (!vaultStatus) {
@@ -295,7 +309,7 @@ function ExtensionRoot() {
     <VaultDashboard
       runtime="extension"
       onNavigateHome={() => window.open('https://windowllm.org', '_blank', 'noopener,noreferrer')}
-      onSignOut={() => void handleLock()}
+      onSignOut={handleLock}
     />
   );
 }
