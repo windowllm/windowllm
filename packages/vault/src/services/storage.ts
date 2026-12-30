@@ -66,117 +66,33 @@ const DEFAULT_SETTINGS: VaultSettings = {
   },
 };
 
-const ENCRYPTION_KEY_KEY = `${STORAGE_PREFIX}key`;
-
-/**
- * Simple obfuscation for API keys (legacy mode)
- *
- * This provides basic protection against casual inspection but is NOT
- * cryptographically secure. It's used as a fallback when the user hasn't
- * set up passphrase-based encryption (VaultEncryption in crypto.ts).
- *
- * For secure encryption with PBKDF2 + AES-256-GCM, see VaultEncryption.
- */
-class SimpleObfuscation {
-  private storage: StorageAdapter;
-  private keyCache: string | null = null;
-
-  constructor(storage: StorageAdapter) {
-    this.storage = storage;
-  }
-
-  private async getOrCreateKey(): Promise<string> {
-    if (this.keyCache) {
-      return this.keyCache;
-    }
-
-    let key = await this.storage.get(ENCRYPTION_KEY_KEY);
-    if (!key) {
-      // Generate a new key using two UUIDs for sufficient length
-      key = crypto.randomUUID() + crypto.randomUUID();
-      await this.storage.set(ENCRYPTION_KEY_KEY, key);
-    }
-    this.keyCache = key;
-    return key;
-  }
-
-  async encrypt(data: string): Promise<string> {
-    const key = await this.getOrCreateKey();
-    const dataBytes = new TextEncoder().encode(data);
-    const keyBytes = new TextEncoder().encode(key);
-    const encrypted = new Uint8Array(dataBytes.length);
-
-    for (let i = 0; i < dataBytes.length; i++) {
-      encrypted[i] = dataBytes[i]! ^ keyBytes[i % keyBytes.length]!;
-    }
-
-    // Convert to base64
-    return btoa(String.fromCharCode(...encrypted));
-  }
-
-  async decrypt(data: string): Promise<string> {
-    const key = await this.getOrCreateKey();
-
-    // Decode from base64
-    const encryptedBytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
-    const keyBytes = new TextEncoder().encode(key);
-    const decrypted = new Uint8Array(encryptedBytes.length);
-
-    for (let i = 0; i < encryptedBytes.length; i++) {
-      decrypted[i] = encryptedBytes[i]! ^ keyBytes[i % keyBytes.length]!;
-    }
-
-    return new TextDecoder().decode(decrypted);
-  }
-}
-
 /**
  * Storage service for vault data
  */
 export class VaultStorage {
   private storage: StorageAdapter;
-  private obfuscation: SimpleObfuscation;
   private encryption: VaultEncryption;
 
   constructor(storage?: StorageAdapter, encryption?: VaultEncryption) {
     this.storage = storage ?? getStorageAdapter();
-    this.obfuscation = new SimpleObfuscation(this.storage);
     this.encryption = encryption ?? getVaultEncryption(this.storage);
   }
 
-  // =========================================================================
-  // API key encryption
-  //
-  // When a passphrase is set up and the vault is unlocked, API keys are
-  // encrypted at rest with AES-256-GCM (VaultEncryption). Otherwise they fall
-  // back to legacy XOR obfuscation — better than plaintext against a casual
-  // profile scan, but NOT cryptographically secure. On read we detect the
-  // format per key, so both live side by side during migration.
-  // =========================================================================
-
   private async encryptKey(plain: string): Promise<string> {
-    if (!this.encryption.locked) {
-      try {
-        return await this.encryption.encrypt(plain);
-      } catch {
-        // fall through to obfuscation if AES encryption fails
-      }
-    }
-    return this.obfuscation.encrypt(plain);
-  }
-
-  /** Decrypt a stored key. Returns undefined if an AES key can't be read (vault locked). */
-  private async decryptKey(stored: string): Promise<string | undefined> {
-    if (VaultEncryption.isEncryptedFormat(stored)) {
-      if (this.encryption.locked) return undefined;
-      try {
-        return await this.encryption.decrypt(stored);
-      } catch {
-        return undefined;
-      }
+    if (this.encryption.locked) {
+      throw new Error('Unlock the vault before saving an API key.');
     }
     try {
-      return await this.obfuscation.decrypt(stored);
+      return await this.encryption.encrypt(plain);
+    } catch {
+      throw new Error('Could not encrypt the API key. Unlock the vault and try again.');
+    }
+  }
+
+  private async decryptKey(stored: string): Promise<string | undefined> {
+    if (this.encryption.locked || !VaultEncryption.isEncryptedFormat(stored)) return undefined;
+    try {
+      return await this.encryption.decrypt(stored);
     } catch {
       return undefined;
     }
@@ -190,30 +106,6 @@ export class VaultStorage {
       return JSON.parse(data) as StoredProviderConfig[];
     } catch {
       return [];
-    }
-  }
-
-  /**
-   * Re-encrypt any legacy XOR-obfuscated keys with AES-256-GCM. No-op while the
-   * vault is locked. Safe to call opportunistically after unlock.
-   */
-  async migrateProvidersToEncryption(): Promise<void> {
-    if (this.encryption.locked) return;
-    const raw = await this.getRawProviders();
-    let changed = false;
-    for (const p of raw) {
-      if (p.apiKey && !VaultEncryption.isEncryptedFormat(p.apiKey)) {
-        try {
-          const plain = await this.obfuscation.decrypt(p.apiKey);
-          p.apiKey = await this.encryption.encrypt(plain);
-          changed = true;
-        } catch {
-          // leave un-migratable entries as-is
-        }
-      }
-    }
-    if (changed) {
-      await this.storage.set(PROVIDERS_KEY, JSON.stringify(raw));
     }
   }
 
@@ -237,26 +129,27 @@ export class VaultStorage {
   }
 
   async saveProvider(config: StoredProviderConfig): Promise<void> {
-    // Operate on the RAW stored list so other providers' encrypted keys are
-    // preserved byte-for-byte (never round-tripped through a locked decrypt,
-    // which would drop AES keys we can't currently read).
-    const raw = await this.getRawProviders();
-    const index = raw.findIndex(p => p.id === config.id);
+    await this.saveProviders([config], 'additive');
+  }
 
-    const encryptedKey = config.apiKey ? await this.encryptKey(config.apiKey) : undefined;
-    const toStore: StoredProviderConfig = {
-      ...config,
-      apiKey: encryptedKey,
-      updatedAt: Date.now(),
-      createdAt: index >= 0 ? raw[index]!.createdAt : Date.now(),
-    };
-
-    if (index >= 0) {
-      raw[index] = toStore;
-    } else {
-      raw.push(toStore);
+  /** Stage all credentials before replacing any stored provider, including on fresh import. */
+  async saveProviders(
+    configs: readonly StoredProviderConfig[],
+    mode: 'additive' | 'fresh',
+  ): Promise<void> {
+    const raw = mode === 'fresh' ? [] : await this.getRawProviders();
+    for (const config of configs) {
+      const index = raw.findIndex(p => p.id === config.id);
+      const previous = raw[index];
+      const toStore: StoredProviderConfig = {
+        ...config,
+        apiKey: config.apiKey ? await this.encryptKey(config.apiKey) : undefined,
+        updatedAt: Date.now(),
+        createdAt: previous?.createdAt ?? Date.now(),
+      };
+      if (previous) raw[index] = toStore;
+      else raw.push(toStore);
     }
-
     await this.storage.set(PROVIDERS_KEY, JSON.stringify(raw));
   }
 

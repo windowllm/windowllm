@@ -131,7 +131,7 @@ export async function decryptConfig(fileText: string, password: string): Promise
 }
 
 /**
- * Apply an imported bundle. `fresh` first removes existing providers and
+ * Apply an imported bundle. `fresh` replaces existing providers and
  * permissions (the vault passphrase is preserved); `additive` merges on top.
  * Returns counts for a confirmation message.
  */
@@ -141,16 +141,14 @@ export async function applyConfig(
 ): Promise<{ providers: number; permissions: number }> {
   const storage = getVaultStorage();
 
-  if (mode === 'fresh') {
-    for (const p of await storage.getProviders()) await storage.deleteProvider(p.id);
-    for (const perm of await storage.getPermissions()) await storage.revokePermission(perm.origin);
-  }
-
   const providers = bundle.providers ?? [];
-  for (const p of providers) {
-    // saveProvider re-encrypts apiKey with THIS vault's key, so the import is
-    // portable across devices even though vault salts differ.
-    await storage.saveProvider({ ...p, id: p.id || crypto.randomUUID() });
+  await storage.saveProviders(
+    providers.map(p => ({ ...p, id: p.id || crypto.randomUUID() })),
+    mode,
+  );
+
+  if (mode === 'fresh') {
+    for (const perm of await storage.getPermissions()) await storage.revokePermission(perm.origin);
   }
   if (bundle.settings) await storage.saveSettings(bundle.settings);
   const permissions = bundle.permissions ?? [];

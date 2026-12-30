@@ -15,6 +15,7 @@ test.describe('Vault Provider Operations', () => {
 
   test('should create a provider', async ({ vaultPage }) => {
     const provider = await vaultPage.evaluate(async () => {
+      await window.vaultAPI!.encryption_.setup('fixture-passphrase');
       return window.vaultAPI!.providers.create({
         type: 'openai',
         name: 'My OpenAI',
@@ -29,6 +30,34 @@ test.describe('Vault Provider Operations', () => {
       enabled: true,
     });
     expect((provider as { id: string }).id).toBeTruthy();
+  });
+
+  test('credential writes require unlock and survive a failed replacement', async ({ vaultPage }) => {
+    const result = await vaultPage.evaluate(async () => {
+      const { providers, encryption_ } = window.vaultAPI!;
+      const config = { type: 'openai', name: 'Fixture', enabled: true, apiKey: 'fixture-key' };
+      const rejected = await providers.create(config).then(() => false, () => true);
+      const empty = (await providers.list()).length === 0;
+      await encryption_.setup('fixture-passphrase');
+      const { id } = await providers.create(config) as { id: string };
+      const before = localStorage.getItem('windowllm:providers')!;
+      const stored = JSON.parse(JSON.parse(before)[0].apiKey);
+      await encryption_.lock();
+      const blocked = await providers.update(id, { apiKey: 'replacement' }).then(() => false, () => true);
+      const unchanged = localStorage.getItem('windowllm:providers') === before;
+      await encryption_.unlock('fixture-passphrase');
+      const saved = await providers.get(id) as { apiKey?: string };
+      return {
+        rejected, empty, blocked, unchanged,
+        encrypted: stored.version === 1 && !!stored.iv && !!stored.ciphertext && !before.includes(config.apiKey),
+        recovered: saved.apiKey === config.apiKey,
+        noFallback: localStorage.getItem('windowllm:key') === null,
+      };
+    });
+    expect(result).toEqual({
+      rejected: true, empty: true, blocked: true, unchanged: true,
+      encrypted: true, recovered: true, noFallback: true,
+    });
   });
 
   test('should list providers after creation', async ({ vaultPage }) => {

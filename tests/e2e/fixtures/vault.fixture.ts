@@ -116,7 +116,6 @@ export async function createMockProvider(page: Page, config?: {
       type: cfg?.type || 'mock',
       name: cfg?.name || 'Test Provider',
       enabled: cfg?.enabled ?? true,
-      apiKey: 'test-key',
     });
     return (provider as { id: string }).id;
   }, config);

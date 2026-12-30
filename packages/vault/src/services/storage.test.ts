@@ -1,12 +1,6 @@
-/**
- * Tests for at-rest API key encryption in VaultStorage.
- *
- * The security property: when a passphrase is set up (vault unlocked), keys are
- * stored as AES-256-GCM ciphertext; otherwise they fall back to legacy XOR.
- * The correctness property: mutating one provider while the vault is locked must
- * NOT drop the AES keys of other providers it cannot currently decrypt.
- */
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import * as storage from './storage.js';
+import { applyConfig } from './config-transfer.js';
 import { VaultStorage, type StoredProviderConfig } from './storage.js';
 import { VaultEncryption } from './crypto.js';
 import type { StorageAdapter } from './storage-adapter.js';
@@ -65,55 +59,69 @@ describe('unlocked vault encrypts keys with AES', () => {
   });
 });
 
-describe('locked vault falls back to obfuscation', () => {
-  it('stores non-AES obfuscation but still round-trips', async () => {
+describe('credential writes require authenticated encryption', () => {
+  it('rejects a first key while locked and still accepts keyless providers', async () => {
     enc.locked = true;
-    await vault.saveProvider(provider('a', 'sk-legacy'));
-
-    const stored = rawKeyFor('a')!;
-    expect(VaultEncryption.isEncryptedFormat(stored)).toBe(false);
-    expect(stored).not.toContain('sk-legacy');
-
-    const loaded = await vault.getProvider('a');
-    expect(loaded?.apiKey).toBe('sk-legacy');
+    await expect(vault.saveProvider(provider('a', 'fixture'))).rejects.toThrow('Unlock');
+    expect(mem.store.size).toBe(0);
+    await vault.saveProvider({ ...provider('local', ''), type: 'ollama', apiKey: undefined });
+    expect(rawKeyFor('local')).toBeUndefined();
   });
-});
 
-describe('locked mutation preserves undecryptable AES keys', () => {
-  it('does not wipe another provider’s AES key when saving while locked', async () => {
-    // Save A while unlocked -> AES.
-    await vault.saveProvider(provider('a', 'sk-aaa'));
-    const aBlobBefore = rawKeyFor('a')!;
-    expect(VaultEncryption.isEncryptedFormat(aBlobBefore)).toBe(true);
-
-    // Lock, then save B.
+  it('preserves existing records when replacement fails and permits a retry', async () => {
+    await vault.saveProvider(provider('a', 'original'));
+    const before = new Map(mem.store);
     enc.locked = true;
-    await vault.saveProvider(provider('b', 'sk-bbb'));
+    await expect(vault.saveProvider(provider('a', 'replacement'))).rejects.toThrow('Unlock');
+    expect(mem.store).toEqual(before);
+    expect((await vault.getProvider('a'))?.apiKey).toBeUndefined();
 
-    // A's ciphertext must be byte-for-byte unchanged (not re-encrypted/dropped).
-    expect(rawKeyFor('a')).toBe(aBlobBefore);
-    expect(rawKeyFor('b')).toBeDefined();
-
-    // While locked, A can't be decrypted (undefined) but B (XOR) can.
-    const all = await vault.getProviders();
-    expect(all.find(p => p.id === 'a')?.apiKey).toBeUndefined();
-    expect(all.find(p => p.id === 'b')?.apiKey).toBe('sk-bbb');
-  });
-});
-
-describe('migration upgrades legacy keys after unlock', () => {
-  it('re-encrypts XOR keys as AES', async () => {
-    // Store a legacy key while locked.
-    enc.locked = true;
-    await vault.saveProvider(provider('a', 'sk-old'));
-    expect(VaultEncryption.isEncryptedFormat(rawKeyFor('a')!)).toBe(false);
-
-    // Unlock and migrate.
     enc.locked = false;
-    await vault.migrateProvidersToEncryption();
+    vi.spyOn(enc, 'encrypt').mockRejectedValueOnce(new Error('Web Crypto failure'));
+    await expect(vault.saveProvider(provider('a', 'replacement'))).rejects.toThrow('Could not encrypt');
+    expect(mem.store).toEqual(before);
+    expect((await vault.getProvider('a'))?.apiKey).toBe('original');
+    await vault.saveProvider(provider('a', 'replacement'));
+    expect((await vault.getProvider('a'))?.apiKey).toBe('replacement');
+  });
 
-    expect(VaultEncryption.isEncryptedFormat(rawKeyFor('a')!)).toBe(true);
-    const loaded = await vault.getProvider('a');
-    expect(loaded?.apiKey).toBe('sk-old');
+  it('does not decode or rewrite unsupported credentials', async () => {
+    mem.store.set(PROVIDERS_KEY, JSON.stringify([provider('a', btoa('fixture'))]));
+    mem.store.set('windowllm:key', 'old-format');
+    const before = new Map(mem.store);
+    expect((await vault.getProvider('a'))?.apiKey).toBeUndefined();
+    expect(mem.store).toEqual(before);
+  });
+
+  it('preserves other encrypted keys when saving a keyless provider while locked', async () => {
+    await vault.saveProvider(provider('a', 'original'));
+    const before = rawKeyFor('a');
+    enc.locked = true;
+    await vault.saveProvider({ ...provider('local', ''), type: 'ollama', apiKey: undefined });
+    expect(rawKeyFor('a')).toBe(before);
+  });
+
+  it.each(['fresh', 'additive'] as const)('stages all keys before a %s import', async mode => {
+    const spy = vi.spyOn(storage, 'getVaultStorage').mockReturnValue(vault);
+    try {
+      await vault.saveProvider(provider('a', 'original'));
+      await vault.grantPermission({ origin: 'https://test.localhost', capabilities: ['chat'], grantedAt: 1 });
+      const before = new Map(mem.store);
+      const bundle = {
+        providers: [provider('b', 'first'), provider('c', 'second')],
+        permissions: [],
+        settings: await vault.getSettings(),
+      };
+      vi.spyOn(enc, 'encrypt').mockResolvedValueOnce(await enc.encrypt('first'))
+        .mockRejectedValueOnce(new Error('Web Crypto failure'));
+      await expect(applyConfig(bundle, mode)).rejects.toThrow('Could not encrypt');
+      expect(mem.store).toEqual(before);
+      await applyConfig(bundle, mode);
+      expect((await vault.getProvider('c'))?.apiKey).toBe('second');
+      expect(Boolean(await vault.getProvider('a'))).toBe(mode === 'additive');
+      expect(await vault.getPermissions()).toHaveLength(mode === 'additive' ? 1 : 0);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

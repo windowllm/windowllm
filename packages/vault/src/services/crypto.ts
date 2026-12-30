@@ -508,8 +508,8 @@ export class VaultEncryption {
     return new TextDecoder().decode(plaintext);
   }
 
-/**
-   * Check if a string looks like encrypted data (vs legacy obfuscation)
+  /**
+   * Check for a supported AES-GCM envelope before attempting decryption.
    */
   static isEncryptedFormat(data: string): boolean {
     try {
