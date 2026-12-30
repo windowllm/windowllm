@@ -68,6 +68,25 @@ describe('credential writes require authenticated encryption', () => {
     expect(rawKeyFor('local')).toBeUndefined();
   });
 
+  it('leaves storage empty if encryption fails on the first save', async () => {
+    vi.spyOn(enc, 'encrypt').mockRejectedValueOnce(new Error('Web Crypto failure'));
+    await expect(vault.saveProvider(provider('a', 'fixture'))).rejects.toThrow('Could not encrypt');
+    expect(mem.store.size).toBe(0);
+  });
+
+  it('discards a pending write if the vault locks during encryption', async () => {
+    await vault.saveProvider(provider('a', 'original'));
+    const before = new Map(mem.store);
+    const encrypt = enc.encrypt.bind(enc);
+    vi.spyOn(enc, 'encrypt').mockImplementationOnce(async plain => {
+      const ciphertext = await encrypt(plain);
+      enc.locked = true;
+      return ciphertext;
+    });
+    await expect(vault.saveProvider(provider('a', 'replacement'))).rejects.toThrow('Unlock');
+    expect(mem.store).toEqual(before);
+  });
+
   it('preserves existing records when replacement fails and permits a retry', async () => {
     await vault.saveProvider(provider('a', 'original'));
     const before = new Map(mem.store);
@@ -112,6 +131,10 @@ describe('credential writes require authenticated encryption', () => {
         permissions: [],
         settings: await vault.getSettings(),
       };
+      enc.locked = true;
+      await expect(applyConfig(bundle, mode)).rejects.toThrow('Unlock');
+      expect(mem.store).toEqual(before);
+      enc.locked = false;
       vi.spyOn(enc, 'encrypt').mockResolvedValueOnce(await enc.encrypt('first'))
         .mockRejectedValueOnce(new Error('Web Crypto failure'));
       await expect(applyConfig(bundle, mode)).rejects.toThrow('Could not encrypt');

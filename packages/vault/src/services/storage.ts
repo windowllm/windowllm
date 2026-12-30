@@ -78,10 +78,14 @@ export class VaultStorage {
     this.encryption = encryption ?? getVaultEncryption(this.storage);
   }
 
-  private async encryptKey(plain: string): Promise<string> {
+  private requireUnlocked(): void {
     if (this.encryption.locked) {
       throw new Error('Unlock the vault before saving an API key.');
     }
+  }
+
+  private async encryptKey(plain: string): Promise<string> {
+    this.requireUnlocked();
     try {
       return await this.encryption.encrypt(plain);
     } catch {
@@ -150,6 +154,8 @@ export class VaultStorage {
       if (previous) raw[index] = toStore;
       else raw.push(toStore);
     }
+    // Web Crypto yields to the event loop. A lock can interrupt an in-flight save.
+    if (configs.some(config => config.apiKey)) this.requireUnlocked();
     await this.storage.set(PROVIDERS_KEY, JSON.stringify(raw));
   }
 
