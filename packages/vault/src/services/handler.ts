@@ -115,7 +115,7 @@ export class VaultHandler {
   private async isVaultLocked(): Promise<boolean> {
     const encryption = getVaultEncryption();
     // Only check lock status if secure encryption is set up
-    // If still using legacy encryption, vault is always "unlocked"
+    // Keyless providers can run before passphrase setup.
     if (!(await encryption.isSetUp())) {
       return false;
     }

@@ -12,6 +12,7 @@ test('iframe mode satisfies the shared window.llm contract', async ({ browser })
   await vaultPage.goto('https://windowllm.localhost:3100');
   await vaultPage.waitForFunction(() => window.vaultAPI !== undefined);
   await vaultPage.evaluate(async () => {
+    await window.vaultAPI!.encryption_.setup('fixture-passphrase');
     await window.vaultAPI!.providers.create({
       type: 'mock',
       name: 'Shared Contract Provider',

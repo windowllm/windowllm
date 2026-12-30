@@ -210,3 +210,23 @@ describe('streaming completions', () => {
     }
   });
 });
+
+describe('provider credential storage', () => {
+  it('ignores a raw key instead of passing it to a cloud adapter', async () => {
+    const origin = 'https://test.localhost';
+    store[PERMISSIONS_KEY] = JSON.stringify([{ origin, capabilities: ['chat'], grantedAt: 1 }]);
+    store['windowllm:providers'] = JSON.stringify([{
+      id: 'cloud', type: 'openai', name: 'Cloud', enabled: true, apiKey: 'fixture',
+    }]);
+    const changed = (globalThis as any).chrome.storage.onChanged.addListener.mock.calls[0][0];
+    changed({ 'windowllm:providers': { newValue: store['windowllm:providers'] } }, 'local');
+    const fetchMock = vi.fn(async () => new Response('{}'));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      expect(await send({ type: 'models_list' }, pageSender(origin))).toEqual({ models: [] });
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

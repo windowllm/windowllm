@@ -152,26 +152,23 @@ Users explicitly grant permissions through a consent UI. Sites cannot:
 
 ### Storage Location
 
-API keys are stored in the vault origin's `localStorage`:
+The web vault stores encrypted provider keys in localStorage. The extension
+uses extension-local storage. Both require an unlocked vault to save a key.
+The vault derives a key from the passphrase using PBKDF2 and encrypts each
+credential with AES-256-GCM and a fresh IV.
 
-```typescript
-// Stored in windowllm.org's localStorage
-{
-  "providers": [
-    {
-      "id": "anthropic-1",
-      "type": "anthropic",
-      "apiKey": "sk-ant-...",  // Encrypted at rest (future)
-      "enabled": true
-    }
-  ]
-}
-```
+If encryption fails, the save stops and the previous provider records remain
+unchanged. Imports encrypt all incoming credentials before replacing any
+provider records. Unlock the vault and retry the operation.
+
+Only version 1 AES-GCM credential records are supported. If a development
+profile contains older obfuscated keys, re-enter them after unlocking.
+Keyless providers such as local Ollama do not need a stored credential.
 
 ### Key Security Properties
 
 1. **Same-Origin Isolation**: Only `windowllm.org` JavaScript can access this data
-2. **No Network Transmission to Clients**: Keys are used server-side (from vault to provider)
+2. **No Network Transmission to Clients**: The vault or extension sends the key directly to the configured provider
 3. **HTTPS Required**: Both vault and providers require HTTPS
 4. **No Key Echo**: Provider responses are parsed; keys are never included in postMessage
 

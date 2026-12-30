@@ -10,7 +10,7 @@ import { Settings, Shield, Key, Plus, ExternalLink, Check, X, Loader2, AlertTria
 
 import './globals.css';
 
-import { getVaultEncryption, getVaultStorage, type StoredProviderConfig, type SitePermission, type VaultSettings } from './services/storage.js';
+import { getVaultEncryption, type StoredProviderConfig, type SitePermission, type VaultSettings } from './services/storage.js';
 import { getHandler, initializeHandler } from './services/handler.js';
 import { getVaultAPI, type VaultAPI } from './services/api.js';
 
@@ -66,6 +66,7 @@ interface VaultDashboardProps {
 
 export function VaultDashboard({ onNavigateHome, onSignOut, runtime = 'web' }: VaultDashboardProps) {
   const [providers, setProviders] = useState<StoredProviderConfig[]>([]);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [showAddProvider, setShowAddProvider] = useState(false);
   const api = getVaultAPI();
 
@@ -79,16 +80,29 @@ export function VaultDashboard({ onNavigateHome, onSignOut, runtime = 'web' }: V
   }, [loadProviders]);
 
   const handleAddProvider = useCallback(async (config: Omit<StoredProviderConfig, 'id' | 'createdAt' | 'updatedAt'>) => {
-    await api.providers.create(config);
+    setSaveError(null);
+    try {
+      await api.providers.create(config);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Could not save provider.');
+      return;
+    }
     await loadProviders();
     setShowAddProvider(false);
     getHandler()?.refreshAdapters();
   }, [api, loadProviders]);
 
   const handleUpdateProvider = useCallback(async (provider: StoredProviderConfig) => {
-    await api.providers.update(provider.id, provider);
+    setSaveError(null);
+    try {
+      await api.providers.update(provider.id, provider);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Could not save provider.');
+      return false;
+    }
     await loadProviders();
     getHandler()?.refreshAdapters();
+    return true;
   }, [api, loadProviders]);
 
   const handleDeleteProvider = useCallback(async (id: string) => {
@@ -173,13 +187,14 @@ export function VaultDashboard({ onNavigateHome, onSignOut, runtime = 'web' }: V
                 <CardHeader>
                   <CardTitle className="text-amber-400">Welcome to WindowLLM!</CardTitle>
                   <CardDescription>
-                    Add a provider below to start using AI on any website. Your API keys are stored
-                    locally in your browser and never leave your device. Set a passphrase to encrypt
-                    them at rest with AES-256.
+                    Add a provider below to start using AI on any website. Unlock the vault to save
+                    API keys. Your browser encrypts them with AES-256-GCM before storing them.
                   </CardDescription>
                 </CardHeader>
               </Card>
             )}
+
+            {saveError && <p role="alert" className="text-sm text-red-400">{saveError}</p>}
 
             {/* Provider list */}
             <div className="space-y-4">
@@ -245,7 +260,7 @@ export function VaultDashboard({ onNavigateHome, onSignOut, runtime = 'web' }: V
 
 interface ProviderCardProps {
   provider: StoredProviderConfig;
-  onUpdate: (provider: StoredProviderConfig) => void;
+  onUpdate: (provider: StoredProviderConfig) => Promise<boolean>;
   onDelete: (id: string) => void;
   onTest: (id: string) => Promise<boolean>;
   runtime: 'web' | 'extension';
@@ -273,14 +288,14 @@ function ProviderCard({ provider, onUpdate, onDelete, onTest, runtime }: Provide
     setTesting(false);
   };
 
-  const handleSave = () => {
-    onUpdate({
+  const handleSave = async () => {
+    const saved = await onUpdate({
       ...provider,
       apiKey: editedApiKey,
       baseUrl: editedBaseUrl || undefined,
       defaultModel: editedDefaultModel || undefined,
     });
-    setExpanded(false);
+    if (saved) setExpanded(false);
   };
 
   return (
@@ -839,8 +854,6 @@ function UnlockPopup({ returnTo }: { returnTo: string }) {
       }
 
       if (success) {
-        // Upgrade any legacy-obfuscated keys to AES now that we're unlocked.
-        await getVaultStorage().migrateProvidersToEncryption();
         // Notify the opener window that vault is unlocked
         if (window.opener) {
           window.opener.postMessage({ type: 'vault_unlocked' }, returnTo);
@@ -975,8 +988,6 @@ function VaultApp({ onNavigateHome }: { readonly onNavigateHome?: () => void }) 
       }
 
       if (success) {
-        // Upgrade any legacy-obfuscated keys to AES now that we're unlocked.
-        await getVaultStorage().migrateProvidersToEncryption();
         setIsUnlocked(true);
         // Refresh the handler to use decrypted keys
         getHandler()?.refreshAdapters();

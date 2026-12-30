@@ -32,7 +32,6 @@ const extensionBrowser = typeof browser !== 'undefined' ? browser : chrome;
 
 const STORAGE_PREFIX = 'windowllm:';
 const PROVIDERS_KEY = `${STORAGE_PREFIX}providers`;
-const ENCRYPTION_KEY_KEY = `${STORAGE_PREFIX}key`;
 const PERMISSIONS_KEY = `${STORAGE_PREFIX}permissions`;
 const SETTINGS_KEY = `${STORAGE_PREFIX}settings`;
 const CRYPTO_SALT_KEY = `${STORAGE_PREFIX}crypto_salt`;
@@ -231,7 +230,7 @@ async function hasMasterKey(): Promise<boolean> {
 async function isVaultLocked(): Promise<boolean> {
   const isSetUp = await isSecureEncryptionSetUp();
   if (!isSetUp) {
-    // Legacy mode (simple obfuscation) - always "unlocked"
+    // Keyless providers can run before passphrase setup.
     return false;
   }
 
@@ -277,7 +276,7 @@ function updateActivity(): void {
  */
 async function checkAutoLock(): Promise<void> {
   const isSetUp = await isSecureEncryptionSetUp();
-  if (!isSetUp) return; // No auto-lock for legacy mode
+  if (!isSetUp) return;
 
   const hasKey = await hasMasterKey();
   if (!hasKey) return; // Already locked
@@ -291,45 +290,6 @@ async function checkAutoLock(): Promise<void> {
 
 // Check for auto-lock every minute
 setInterval(checkAutoLock, 60 * 1000);
-
-/**
- * Get the obfuscation key for legacy mode
- *
- * This matches the SimpleObfuscation class in vault's storage.ts.
- * Used when secure passphrase-based encryption isn't set up.
- */
-async function getEncryptionKey(): Promise<string | null> {
-  const result = await extensionBrowser.storage.local.get(ENCRYPTION_KEY_KEY) as Record<string, string | undefined>;
-  return result[ENCRYPTION_KEY_KEY] || null;
-}
-
-function decryptApiKey(encrypted: string, key: string): string {
-  try {
-    // Decode from base64
-    const encryptedBytes = Uint8Array.from(atob(encrypted), c => c.charCodeAt(0));
-    const keyBytes = new TextEncoder().encode(key);
-    const decrypted = new Uint8Array(encryptedBytes.length);
-
-    for (let i = 0; i < encryptedBytes.length; i++) {
-      decrypted[i] = encryptedBytes[i]! ^ keyBytes[i % keyBytes.length]!;
-    }
-
-    return new TextDecoder().decode(decrypted);
-  } catch (error) {
-    console.error('[WindowLLM] Decryption failed:', error);
-    return '';
-  }
-}
-
-/** True if the stored value is AES-GCM ciphertext (vs legacy XOR base64). */
-function isEncryptedFormat(data: string): boolean {
-  try {
-    const parsed = JSON.parse(data);
-    return parsed.version === 1 && !!parsed.iv && !!parsed.ciphertext;
-  } catch {
-    return false;
-  }
-}
 
 /** Retrieve the passphrase-derived master CryptoKey persisted by the vault UI. */
 async function getMasterKey(): Promise<CryptoKey | null> {
@@ -350,7 +310,8 @@ async function getMasterKey(): Promise<CryptoKey | null> {
 /** Decrypt an AES-256-GCM key blob produced by VaultEncryption in crypto.ts. */
 async function decryptApiKeyAES(encryptedJson: string, key: CryptoKey): Promise<string | null> {
   try {
-    const data = JSON.parse(encryptedJson) as { iv: string; ciphertext: string };
+    const data = JSON.parse(encryptedJson) as { version: number; iv: string; ciphertext: string };
+    if (data.version !== 1) return null;
     const iv = Uint8Array.from(atob(data.iv), c => c.charCodeAt(0));
     const ciphertext = Uint8Array.from(atob(data.ciphertext), c => c.charCodeAt(0));
     const plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ciphertext);
@@ -459,23 +420,13 @@ async function loadProviders(): Promise<StoredProviderConfig[]> {
 
   try {
     const providers = JSON.parse(providersJson) as StoredProviderConfig[];
-    const encryptionKey = await getEncryptionKey();
-    // Only fetched if we actually encounter an AES-encrypted key.
-    let masterKey: CryptoKey | null | undefined;
-
-    return await Promise.all(providers.map(async p => {
-      if (!p.apiKey) return { ...p, apiKey: undefined };
-
-      // AES-256-GCM keys (passphrase mode) require the unlocked master key.
-      if (isEncryptedFormat(p.apiKey)) {
-        if (masterKey === undefined) masterKey = await getMasterKey();
-        const decrypted = masterKey ? await decryptApiKeyAES(p.apiKey, masterKey) : null;
-        return { ...p, apiKey: decrypted ?? undefined };
-      }
-
-      // Legacy XOR obfuscation.
-      return { ...p, apiKey: encryptionKey ? decryptApiKey(p.apiKey, encryptionKey) : p.apiKey };
-    }));
+    const masterKey = providers.some(p => p.apiKey) ? await getMasterKey() : null;
+    return await Promise.all(providers.map(async p => ({
+      ...p,
+      apiKey: p.apiKey && masterKey
+        ? (await decryptApiKeyAES(p.apiKey, masterKey)) ?? undefined
+        : undefined,
+    })));
   } catch (error) {
     console.error('[WindowLLM] Failed to parse providers:', error);
     return [];
