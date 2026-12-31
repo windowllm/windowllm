@@ -1,4 +1,4 @@
-import { chromium, test as base, type BrowserContext, type Worker } from '@playwright/test';
+import { chromium, expect, test as base, type BrowserContext, type Worker } from '@playwright/test';
 import { resolve } from 'node:path';
 
 interface ExtensionFixtures {
@@ -19,8 +19,15 @@ export const test = base.extend<ExtensionFixtures>({
         `--load-extension=${extensionPath}`,
       ],
     });
-    await use(context);
-    await context.close();
+    try {
+      // Chrome can reuse a newly opened blank tab for the install-time options page.
+      await expect.poll(() => context.pages().some(page =>
+        page.url().startsWith('chrome-extension://') && page.url().endsWith('/options.html')
+      ), { timeout: 15000 }).toBe(true);
+      await use(context);
+    } finally {
+      await context.close();
+    }
   },
 
   serviceWorker: async ({ context }, use) => {
