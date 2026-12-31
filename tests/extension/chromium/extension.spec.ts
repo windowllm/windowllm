@@ -45,3 +45,53 @@ test('Chrome MV3 worker and extension-owned UI load', async ({ context, extensio
     `popup errors: ${pageErrors.join('; ')}; body: ${await popupPage.locator('body').innerText()}`,
   ).toBeVisible();
 });
+
+test('worker restart preserves the deadline and manual lock reaches every extension page', async ({
+  context, extensionId, serviceWorker,
+}) => {
+  const options = await context.newPage();
+  const popup = await context.newPage();
+  await options.goto(`chrome-extension://${extensionId}/options.html`);
+  await options.locator('#extension-vault-passphrase').fill('fixture-passphrase');
+  await options.getByRole('button', { name: 'Create Vault' }).click();
+  const lock = options.getByRole('button', { name: 'Lock vault' });
+  await expect(lock).toBeVisible();
+  await popup.goto(`chrome-extension://${extensionId}/popup.html`);
+  await popup.getByRole('button', { name: 'Lock vault' }).click();
+  await expect(options.getByText('Unlock Your Vault', { exact: true })).toBeVisible();
+
+  const status = () => options.evaluate(() => chrome.runtime.sendMessage({ type: 'vault_status' }));
+  expect(await status()).toMatchObject({ isLocked: true });
+  // Start with a session that has already used half its idle time.
+  await context.clock.setFixedTime(new Date(Date.now() - 15 * 60 * 1000));
+  await options.locator('#extension-vault-passphrase').fill('fixture-passphrase');
+  await options.getByRole('button', { name: 'Unlock', exact: true }).click();
+  await expect(lock).toBeVisible();
+  expect(await status()).toMatchObject({ isLocked: false });
+
+  const cdp = await context.newCDPSession(options);
+  let versionId = '';
+  let state = '';
+  cdp.on('ServiceWorker.workerVersionUpdated', ({ versions }) => {
+    for (const version of versions) {
+      if (version.scriptURL === serviceWorker.url()) {
+        versionId = version.versionId;
+        state = version.runningStatus;
+      }
+    }
+  });
+  await cdp.send('ServiceWorker.enable');
+  await expect.poll(() => state).toBe('running');
+  await cdp.send('ServiceWorker.stopWorker', { versionId });
+  await expect.poll(() => state).toBe('stopped');
+  expect(await status()).toMatchObject({ isLocked: false });
+  await expect.poll(() => state).toBe('running');
+  const worker = context.serviceWorkers().find(candidate => candidate.url() === serviceWorker.url())!;
+  await worker.evaluate(() => {
+    const afterExpiry = Date.now() + 16 * 60 * 1000;
+    Date.now = () => afterExpiry;
+  });
+  expect(await status()).toMatchObject({ isLocked: true });
+  await expect(options.getByText('Unlock Your Vault', { exact: true })).toBeVisible();
+  await expect(popup.getByText('Unlock Your Vault', { exact: true })).toBeVisible();
+});

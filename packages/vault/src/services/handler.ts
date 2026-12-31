@@ -108,18 +108,18 @@ export class VaultHandler {
     return getFrameStorageAccess().ensure();
   }
 
-  /**
-   * Check if vault uses secure encryption and is currently locked
-   * Returns true if secure encryption is set up but vault is locked
-   */
-  private async isVaultLocked(): Promise<boolean> {
+  private observedEncryption?: ReturnType<typeof getVaultEncryption>;
+
+  private async isVaultLocked(renew = false): Promise<boolean> {
     const encryption = getVaultEncryption();
-    // Only check lock status if secure encryption is set up
-    // Keyless providers can run before passphrase setup.
-    if (!(await encryption.isSetUp())) {
-      return false;
+    if (this.observedEncryption !== encryption) {
+      this.observedEncryption = encryption;
+      encryption.subscribe(() => {
+        this.adapters.clear();
+        this.adaptersUnlocked = false;
+      });
     }
-    return encryption.locked;
+    return await encryption.isSetUp() && !(await encryption.checkAndRestoreSession(renew));
   }
 
   /**
@@ -282,7 +282,7 @@ export class VaultHandler {
     } catch {
       // Ignore storage errors
     }
-    this.initializeAdapters();
+    // Rebuild lazily on the next unlocked request.
   }
 
   /**
@@ -351,17 +351,10 @@ export class VaultHandler {
         return;
       }
 
-      // Try to restore session from IndexedDB (in case it was unlocked in another window/popup)
-      const encryption = getVaultEncryption();
-      await encryption.checkAndRestoreSession();
-
       if (await this.isVaultLocked()) {
         this.sendVaultLocked(requestId, origin, source);
         return;
       }
-
-      // Touch activity to reset auto-lock timer
-      encryption.touchActivity();
 
       // Build adapters now that the vault is unlocked, so their keys are set.
       await this.ensureAdapters();
@@ -451,6 +444,11 @@ export class VaultHandler {
       return;
     }
 
+    if (await this.isVaultLocked(true)) {
+      this.sendVaultLocked(request.id, origin, source);
+      return;
+    }
+
     // Heal older grants saved with a partial capability set (consent is binary,
     // so an allowed site gets the full set). Keeps the vault UI and queries honest.
     if (permission && permission.capabilities.length < ALL_CAPABILITIES.length) {
@@ -522,6 +520,11 @@ export class VaultHandler {
         );
         return;
       }
+    }
+
+    if (await this.isVaultLocked(true)) {
+      this.sendVaultLocked(request.id, origin, source);
+      return;
     }
 
     // Check rate limit
@@ -747,6 +750,11 @@ export class VaultHandler {
       }
     }
 
+    if (await this.isVaultLocked(true)) {
+      this.sendVaultLocked(request.id, origin, source);
+      return;
+    }
+
     // Check localStorage cache first
     const now = Date.now();
     try {
@@ -838,6 +846,11 @@ export class VaultHandler {
         source,
         origin
       );
+      return;
+    }
+
+    if (await this.isVaultLocked(true)) {
+      this.sendVaultLocked(request.id, origin, source);
       return;
     }
 

@@ -152,103 +152,38 @@ test.describe('Popup Flows', () => {
   });
 
   test.describe('Unlock Popup', () => {
-    test('should require unlock when vault is locked', async ({ browser }) => {
-      test.setTimeout(60000);
-
-      const context = await browser.newContext({ ignoreHTTPSErrors: true });
-
-      // Setup vault with encryption
-      const vaultPage = await context.newPage();
-      await vaultPage.goto('https://windowllm.localhost:3100');
-      await vaultPage.waitForFunction(() => window.vaultAPI !== undefined, { timeout: 10000 });
-
-      // Setup encryption with a passphrase
-      const setupResult = await vaultPage.evaluate(async () => {
-        // Create provider first
-        await window.vaultAPI!.providers.create({
-          type: 'mock',
-          name: 'Test Provider',
-          enabled: true,
+    test('cancelling keeps the vault locked and retry resumes the requesting iframe', async ({ context }) => {
+      const vault = await context.newPage();
+      await vault.goto('https://windowllm.localhost:3100/vault');
+      await vault.waitForFunction(() => !!window.vaultAPI);
+      await vault.evaluate(async () => {
+        const api = window.vaultAPI!;
+        await api.providers.create({ type: 'mock', name: 'Test Provider', enabled: true });
+        await api.permissions.grant({
+          origin: 'https://test.localhost:3101', capabilities: ['chat', 'streaming'], grantedAt: Date.now(),
         });
-        // Grant permission
-        await window.vaultAPI!.permissions.grant({
-          origin: 'https://test.localhost:3101',
-          capabilities: ['chat', 'streaming'],
-          grantedAt: Date.now(),
-        });
-        // Setup encryption
-        const success = await window.vaultAPI!.encryption_.setup('test-passphrase-123');
-        return { success, isSetUp: await window.vaultAPI!.encryption_.isSetUp() };
+        await api.encryption_.setup('test-passphrase-123');
+        await api.encryption_.lock();
       });
+      const site = await context.newPage();
+      const first = site.waitForEvent('popup');
+      await site.goto('https://test.localhost:3101/contract.html');
+      await site.waitForFunction(() => !!window.llm);
+      const result = site.evaluate(async () => (await window.llm.models.list()).length);
+      const cancelled = await first;
+      await expect(cancelled.locator('#passphrase')).toBeVisible();
+      await cancelled.close();
+      const retry = site.getByRole('button', { name: 'Try Again' });
+      await expect(retry).toBeVisible();
+      expect(await vault.evaluate(() => window.vaultAPI!.encryption_.isLocked())).toBe(true);
 
-      console.log('Encryption setup:', setupResult);
-
-      if (setupResult.isSetUp) {
-        // Lock the vault
-        await vaultPage.evaluate(async () => {
-          await window.vaultAPI!.encryption_.lock();
-        });
-
-        const isLocked = await vaultPage.evaluate(() => {
-          return window.vaultAPI!.encryption_.isLocked();
-        });
-        console.log('Vault is locked:', isLocked);
-        expect(isLocked).toBe(true);
-
-        // Now try to access from test page - should require unlock
-        const testPage = await context.newPage();
-
-        // Listen for popup
-        const popupPromise = context.waitForEvent('page');
-
-        await testPage.goto('https://test.localhost:3101');
-        await testPage.waitForFunction(() => typeof window.llm !== 'undefined', { timeout: 30000 });
-
-        // Try an operation that requires unlock
-        const resultPromise = testPage.evaluate(async () => {
-          try {
-            const models = await window.llm.models.list();
-            return { success: true, modelCount: models.length };
-          } catch (error) {
-            return { success: false, error: (error as Error).message };
-          }
-        });
-
-        // Check if unlock popup appeared
-        let popup;
-        try {
-          popup = await Promise.race([
-            popupPromise,
-            new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000)),
-          ]);
-        } catch {
-          popup = null;
-        }
-
-        if (popup) {
-          await popup.waitForLoadState('domcontentloaded');
-          const url = popup.url();
-          console.log('Unlock popup URL:', url);
-          expect(url).toContain('unlock');
-
-          // Enter passphrase
-          const passphraseInput = popup.locator('input[type="password"]');
-          if (await passphraseInput.count() > 0) {
-            await passphraseInput.fill('test-passphrase-123');
-            const unlockButton = popup.locator('button:has-text("Unlock")');
-            if (await unlockButton.count() > 0) {
-              await unlockButton.click();
-            }
-          }
-        } else {
-          console.log('Unlock popup did not appear');
-        }
-
-        const result = await resultPromise;
-        console.log('Operation result:', result);
-      }
-
-      await context.close();
+      const second = site.waitForEvent('popup');
+      await retry.click();
+      const unlock = await second;
+      await unlock.locator('#passphrase').fill('test-passphrase-123');
+      await unlock.getByRole('button', { name: 'Unlock Vault' }).click();
+      expect(await result).toBeGreaterThan(0);
+      await expect(vault.getByRole('button', { name: 'Lock vault' })).toBeVisible();
     });
 
     test('should unlock vault with correct passphrase', async ({ browser }) => {

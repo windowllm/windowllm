@@ -195,37 +195,32 @@ The security model described above represents the target architecture. Current i
 
 The vault uses a lock/unlock mechanism to protect API keys even when the browser is left unattended.
 
-### Lock States
+### When the vault locks
 
-| State | Description |
-|-------|-------------|
-| **Locked** | Master key cleared from memory; API keys inaccessible |
-| **Unlocked** | Master key available; can decrypt and use API keys |
+An unlock lasts **30 minutes from the last activity**. The web vault and
+extension are separate stores. Each shares a deadline across its own windows,
+frames or workers with access to the same IndexedDB database.
 
-### Unlock Persistence
+| Event | Expected behavior |
+| --- | --- |
+| Successful setup or unlock | Starts a fresh 30-minute window. |
+| Saving an API key or admitting an authorized model request | Renews the shared deadline. Model discovery and session creation count. |
+| Reading the dashboard, checking status or cancelling an unlock | Does not renew the deadline. |
+| Closing one tab or reloading | Other windows keep the same deadline. |
+| Full browser restart or extension worker restart | The vault can reopen for the remaining time. Restarting never grants another 30 minutes. |
+| Reaching the deadline | Requires a passphrase, including at the exact deadline. |
+| Selecting **Lock vault** | Deletes the shared unlock and returns other active dashboards to the unlock prompt. |
 
-The derived CryptoKey is stored in **IndexedDB** which:
-- Survives page reloads within the same browser session
-- Is cleared when the browser is closed (via sessionStorage marker)
-- Is immediately cleared on explicit lock
+**Lock the vault before leaving a shared device.** Closing the browser alone
+does not end the unlock. The non-extractable CryptoKey and deadline are stored
+together in IndexedDB. Operations check expiry before using or renewing the
+session. A timer cleans up while a context is active. If all contexts are
+closed or suspended, the expired record can remain on disk until the next
+check. Records without a deadline require a fresh unlock.
 
-### Auto-Lock Timeout
-
-The vault automatically locks after **30 minutes of inactivity**:
-
-1. Every API operation (handshake, completion, embedding, models list) resets the timer
-2. The timeout is checked:
-   - Before each operation
-   - Periodically via background interval (every 60 seconds)
-3. When timeout is exceeded, the master key is cleared from both memory and IndexedDB
-
-### Manual Lock
-
-Users can lock the vault at any time via the lock button in the vault UI. This immediately:
-1. Clears the CryptoKey from memory
-2. Clears the CryptoKey from IndexedDB
-3. Clears the session activity marker
-4. Returns to the unlock screen
+Notifications tell active windows to check shared state. A suspended window
+may update its display only after it resumes. Locking prevents new requests.
+It cannot recall prompts already sent to a provider.
 
 ### Client Popup Flow
 

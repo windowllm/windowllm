@@ -9,6 +9,7 @@
  * - Vault lock/unlock status
  */
 
+import { VaultSession } from '@windowllm/protocol/vault-session';
 import { createAnthropicAdapter, createOpenAIAdapter, createOpenRouterAdapter, createOllamaAdapter, createGeminiAdapter } from '@windowllm/adapters';
 import type { ProviderAdapter, NormalizedRequest } from '@windowllm/adapters';
 import {
@@ -71,10 +72,6 @@ async function seedExtensionE2EProfile(): Promise<void> {
 
 const extensionE2EProfileReady = seedExtensionE2EProfile();
 
-// Auto-lock timeout (30 minutes in milliseconds)
-const AUTO_LOCK_TIMEOUT_MS = 30 * 60 * 1000;
-let lastActivityTime = Date.now();
-
 /**
  * Pending popup request stored in chrome.storage.local
  */
@@ -84,11 +81,6 @@ interface PendingPopupRequest {
   tabId: number;          // Tab to send response back to
   timestamp: number;      // For timeout/cleanup
 }
-
-// IndexedDB constants for secure encryption
-const DB_NAME = 'windowllm-vault';
-const DB_VERSION = 1;
-const KEY_STORE = 'keys';
 
 /**
  * Site permission record
@@ -183,128 +175,15 @@ async function isSecureEncryptionSetUp(): Promise<boolean> {
   return result[CRYPTO_SALT_KEY] != null && result[CRYPTO_CHECK_KEY] != null;
 }
 
-/**
- * Open IndexedDB connection
- */
-function openVaultDatabase(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, DB_VERSION);
+const vaultSession = new VaultSession();
+vaultSession.subscribe(() => {
+  adapters.clear();
+  cachedModels = null;
+  sessions.clear();
+});
 
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () => resolve(request.result);
-
-    request.onupgradeneeded = (event) => {
-      const db = (event.target as IDBOpenDBRequest).result;
-      if (!db.objectStoreNames.contains(KEY_STORE)) {
-        db.createObjectStore(KEY_STORE);
-      }
-    };
-  });
-}
-
-/**
- * Check if there's an unlocked master key in IndexedDB
- */
-async function hasMasterKey(): Promise<boolean> {
-  try {
-    const db = await openVaultDatabase();
-    return new Promise((resolve) => {
-      const tx = db.transaction(KEY_STORE, 'readonly');
-      const store = tx.objectStore(KEY_STORE);
-      const request = store.get('masterKey');
-
-      request.onerror = () => resolve(false);
-      request.onsuccess = () => resolve(request.result != null);
-
-      tx.oncomplete = () => db.close();
-    });
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Check if vault is locked
- * Returns true if secure encryption is set up but no master key is available
- */
-async function isVaultLocked(): Promise<boolean> {
-  const isSetUp = await isSecureEncryptionSetUp();
-  if (!isSetUp) {
-    // Keyless providers can run before passphrase setup.
-    return false;
-  }
-
-  // Secure encryption is set up - check for master key
-  const hasKey = await hasMasterKey();
-  return !hasKey;
-}
-
-/**
- * Lock the vault by clearing the master key from IndexedDB
- */
-async function lockVault(): Promise<void> {
-  try {
-    const db = await openVaultDatabase();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(KEY_STORE, 'readwrite');
-      const store = tx.objectStore(KEY_STORE);
-      const request = store.clear();
-
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => resolve();
-
-      tx.oncomplete = () => db.close();
-    });
-    // Clear cached adapters
-    adapters.clear();
-    cachedModels = null;
-    console.log('[WindowLLM] Vault locked');
-  } catch (error) {
-    console.error('[WindowLLM] Failed to lock vault:', error);
-  }
-}
-
-/**
- * Update last activity time (called on protected operations)
- */
-function updateActivity(): void {
-  lastActivityTime = Date.now();
-}
-
-/**
- * Check if auto-lock should trigger and lock if needed
- */
-async function checkAutoLock(): Promise<void> {
-  const isSetUp = await isSecureEncryptionSetUp();
-  if (!isSetUp) return;
-
-  const hasKey = await hasMasterKey();
-  if (!hasKey) return; // Already locked
-
-  const elapsed = Date.now() - lastActivityTime;
-  if (elapsed >= AUTO_LOCK_TIMEOUT_MS) {
-    console.log('[WindowLLM] Auto-locking vault after inactivity');
-    await lockVault();
-  }
-}
-
-// Check for auto-lock every minute
-setInterval(checkAutoLock, 60 * 1000);
-
-/** Retrieve the passphrase-derived master CryptoKey persisted by the vault UI. */
-async function getMasterKey(): Promise<CryptoKey | null> {
-  try {
-    const db = await openVaultDatabase();
-    return await new Promise((resolve) => {
-      const tx = db.transaction(KEY_STORE, 'readonly');
-      const request = tx.objectStore(KEY_STORE).get('masterKey');
-      request.onerror = () => resolve(null);
-      request.onsuccess = () => resolve((request.result as CryptoKey) || null);
-      tx.oncomplete = () => db.close();
-    });
-  } catch {
-    return null;
-  }
+async function isVaultLocked(renew = false): Promise<boolean> {
+  return await isSecureEncryptionSetUp() && !(await vaultSession.read(renew));
 }
 
 /** Decrypt an AES-256-GCM key blob produced by VaultEncryption in crypto.ts. */
@@ -420,7 +299,7 @@ async function loadProviders(): Promise<StoredProviderConfig[]> {
 
   try {
     const providers = JSON.parse(providersJson) as StoredProviderConfig[];
-    const masterKey = providers.some(p => p.apiKey) ? await getMasterKey() : null;
+    const masterKey = providers.some(p => p.apiKey) ? await vaultSession.read() : null;
     return await Promise.all(providers.map(async p => ({
       ...p,
       apiKey: p.apiKey && masterKey
@@ -796,7 +675,7 @@ const EXTENSION_ONLY_MESSAGES = new Set([
 ]);
 
 /** Messages that require an unlocked vault and per-origin consent. */
-const PROTECTED_MESSAGES = new Set(['session_init', 'completion', 'models_list']);
+const PROTECTED_MESSAGES = new Set(['session_init', 'completion', 'models_list', 'models_get', 'models_match']);
 
 /**
  * True when a message originates from one of the extension's own pages (popup,
@@ -860,8 +739,8 @@ extensionBrowser.runtime.onMessage.addListener((message, sender, sendResponse) =
           }
         }
 
-        // Update activity time for auto-lock
-        updateActivity();
+        // Only consented requests count as activity. Recheck after awaiting consent.
+        if (await isVaultLocked(true)) return { vaultLocked: true };
       }
 
       switch (message.type) {
@@ -972,7 +851,7 @@ extensionBrowser.runtime.onMessage.addListener((message, sender, sendResponse) =
         case 'lock_vault':
           // Clear the master key from IndexedDB
           try {
-            await lockVault();
+            await vaultSession.lock();
             return { success: true };
           } catch (error) {
             return { error: error instanceof Error ? error.message : 'Failed to lock vault' };
