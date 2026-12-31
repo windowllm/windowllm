@@ -230,3 +230,24 @@ describe('provider credential storage', () => {
     }
   });
 });
+
+describe('native agent onboarding', () => {
+  it('rejects checks from websites before contacting a host', async () => {
+    const reply = await send({ type: 'native_check', agent: 'codex' }, pageSender('https://sheet.test'));
+    expect(reply).toEqual({ error: 'Unauthorized' });
+  });
+
+  it('checks only a known host after the optional grant', async () => {
+    const contains = vi.fn().mockResolvedValue(false);
+    const sendNativeMessage = vi.fn().mockResolvedValue({ signedIn: true });
+    Object.assign(chrome, { permissions: { contains } });
+    Object.assign(chrome.runtime, { sendNativeMessage });
+    const check = (agent: string) => send({ type: 'native_check', agent }, extensionSender());
+    expect(await check('codex')).toHaveProperty('error');
+    contains.mockResolvedValue(true);
+    expect(await check('unknown')).toHaveProperty('error');
+    expect(sendNativeMessage).not.toHaveBeenCalled();
+    expect(await check('claude')).toEqual({ signedIn: true });
+    expect(sendNativeMessage).toHaveBeenCalledWith('org.windowllm.claude', { check: true });
+  });
+});

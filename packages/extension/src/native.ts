@@ -1,3 +1,4 @@
+import { connectAgent } from './native-port.js';
 import type { NormalizedChunk, NormalizedRequest, NormalizedResponse, ProviderAdapter } from '@windowllm/adapters';
 import type { LLMModel, ToolCall, TokenUsage } from '@windowllm/types';
 
@@ -53,7 +54,7 @@ export async function* nativeStream(
   runtime: typeof chrome.runtime, provider: NativeProvider, access: NativeAccess, request: NormalizedRequest,
 ): AsyncGenerator<NormalizedChunk> {
   await access.verify();
-  const port = runtime.connectNative(provider.host);
+  const port = await connectAgent(runtime, provider.host);
   const queue: NativeEvent[] = [];
   let wake: (() => void) | undefined;
   const push = (event: NativeEvent) => {
@@ -74,6 +75,8 @@ export async function* nativeStream(
     push({ error: runtime.lastError?.message || 'Native agent disconnected.' });
   });
   try {
+    // A fallback frame can take time to open. Recheck before forwarding any input.
+    if (typeof runtime.connectNative !== 'function') await access.verify();
     if (request.signal?.aborted) throw new Error('Native request cancelled.');
     port.postMessage({
       ...(access.capabilities?.length ? { capabilities: access.capabilities } : {}),

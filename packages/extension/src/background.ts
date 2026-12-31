@@ -10,6 +10,7 @@
  */
 
 import { nativeProviders, nativeAdapter, type NativeProvider } from './native.js';
+import { connectAgent } from './native-port.js';
 import { reviewOnce } from './native-consent.js';
 import { VaultSession } from '@windowllm/protocol/vault-session';
 import { createAnthropicAdapter, createOpenAIAdapter, createOpenRouterAdapter, createOllamaAdapter, createGeminiAdapter } from '@windowllm/adapters';
@@ -239,7 +240,7 @@ function cancelNative() {
 
 // Native access is an additional local grant. Never import it from a provider bundle.
 async function nativeGrant(origin: string, provider: NativeProvider) {
-  if (!extensionBrowser.runtime.connectNative || !/^https?:\/\//.test(origin)) return;
+  if ((!extensionBrowser.runtime.connectNative && !extensionBrowser.runtime.getContexts) || !/^https?:\/\//.test(origin)) return;
   const key = STORAGE_PREFIX + provider.model.provider;
   // Old Claude grants only permitted requests after individual review.
   const sitesKey = key + (provider.model.provider === 'claude' ? 'SitesV2' : 'Sites');
@@ -737,6 +738,7 @@ async function handleModelsMatch(
  * provider config, or lock the vault.
  */
 const EXTENSION_ONLY_MESSAGES = new Set([
+  'native_check',
   'get_config',
   'grant_permission',
   'revoke_permission',
@@ -818,6 +820,27 @@ extensionBrowser.runtime.onMessage.addListener((message, sender, sendResponse) =
       switch (message.type) {
         case 'ping':
           return { type: 'pong', timestamp: Date.now() };
+
+        case 'native_check': {
+          const provider = nativeProviders.find(p => p.model.provider === message.agent);
+          if (!provider || !await extensionBrowser.permissions.contains({ permissions: ['nativeMessaging'] })) {
+            return { error: 'Native messaging permission is required.' };
+          }
+          const runtime = extensionBrowser.runtime;
+          if (typeof runtime.sendNativeMessage === 'function') {
+            return await runtime.sendNativeMessage(provider.host, { check: true });
+          }
+          const port = await connectAgent(runtime, provider.host);
+          try {
+            return await new Promise(resolve => {
+              port.onMessage.addListener(resolve);
+              port.onDisconnect.addListener(() => resolve({ error: runtime.lastError?.message || 'Agent disconnected.' }));
+              port.postMessage({ check: true });
+            });
+          } finally {
+            port.disconnect();
+          }
+        }
 
         case 'get_config': {
           const result = await extensionBrowser.storage.local.get([PROVIDERS_KEY]);

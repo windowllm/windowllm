@@ -123,3 +123,28 @@ it.each(['shell', 'mcp-list', 'mcp'])('requires an additional site grant for %s'
   await expect(response).rejects.toThrow('disabled');
   expect(access.review).not.toHaveBeenCalled();
 });
+
+it('when native bindings are stale only the requested extension frame receives the host', async () => {
+  const { connectAgent } = await import('./native-port.js');
+  const onConnect = channel<unknown>();
+  const base = 'chrome-extension://ours/';
+  const sendMessage = vi.fn(async (_message: { url: string }) => true);
+  const runtime = {
+    id: 'ours', getURL: (path: string) => base + path, ContextType: { TAB: 'TAB' },
+    getContexts: async () => [{ tabId: 4, frameId: 0, documentUrl: base + 'codex.html?agent=claude' }],
+    sendMessage, onConnect,
+  };
+  const result = connectAgent(runtime as unknown as typeof chrome.runtime, claude.host);
+  await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledOnce());
+  const { url } = sendMessage.mock.calls[0]![0];
+  expect(url).toMatch(/^chrome-extension:\/\/ours\/native-context\.html#/);
+  const sender = { id: 'ours', url, tab: { id: 4 } };
+  const port = { name: 'native-context', postMessage: vi.fn(), sender };
+  for (const wrong of [{ id: 'someone' }, { url: origin }, { url: url + 'x' }, { tab: { id: 7 } }]) {
+    onConnect.send({ ...port, sender: { ...sender, ...wrong } });
+  }
+  expect(port.postMessage).not.toHaveBeenCalled();
+  onConnect.send(port);
+  expect(await result).toBe(port);
+  expect(port.postMessage).toHaveBeenCalledWith({ host: claude.host });
+});

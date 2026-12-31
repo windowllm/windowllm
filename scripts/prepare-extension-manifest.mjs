@@ -32,6 +32,17 @@ if (manifest.optional_permissions?.includes('nativeMessaging')) {
   }
 }
 
+if (manifest.manifest_version === 3 && manifest.optional_permissions?.includes('nativeMessaging')) {
+  for (const page of ['options.html', 'codex.html']) {
+    const path = resolve('dist', page);
+    const html = await readFile(path, 'utf8');
+    await writeFile(path, html.replace('</body>', '<script src="native-frame.js"></script></body>'));
+  }
+  for (const file of ['native-context.html', 'native-context.js', 'native-frame.js']) {
+    await copyFile(resolve('prototype', file), resolve('dist', file));
+  }
+}
+
 manifest.version = version;
 await writeFile(outputPath, `${JSON.stringify(manifest, null, 2)}\n`);
 console.log(`Prepared ${basename(sourcePath)} as ${outputPath} (version ${version})`);

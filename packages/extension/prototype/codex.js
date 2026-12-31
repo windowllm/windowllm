@@ -29,7 +29,9 @@ async function request(message, output) {
         throw new Error('Native messaging permission is required.');
       }
     }
-    const result = await api.runtime.sendNativeMessage(host, message);
+    const result = message.check
+      ? await api.runtime.sendMessage({ type: 'native_check', agent })
+      : await api.runtime.sendNativeMessage(host, message);
     if (result.error) throw new Error(result.error);
     if (message.check) {
       if (!result.isolated || !result.guard || result.protocol !== (agent === 'claude' ? 3 : 2) || !result.version) throw new Error('Update the WindowLLM plugin.');

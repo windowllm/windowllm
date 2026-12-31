@@ -4,8 +4,8 @@ import { Card, CardContent, CardHeader, CardTitle } from './components/ui/card';
 import { ProviderLogo } from './ProviderLogo';
 
 export const agents = {
-  codex: { name: 'Codex', host: 'org.windowllm.codex_prototype' },
-  claude: { name: 'Claude Code', host: 'org.windowllm.claude' },
+  codex: { name: 'Codex' },
+  claude: { name: 'Claude Code' },
 };
 export type Agent = keyof typeof agents;
 const browser = () => (globalThis as typeof globalThis & { browser?: typeof chrome }).browser ?? chrome;
@@ -79,7 +79,7 @@ interface Props {
 
 export function NativeProvider({ id, onCancel }: Props) {
   const api = browser();
-  const { name, host } = agents[id];
+  const { name } = agents[id];
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
   const [ready, setReady] = useState(false);
@@ -91,7 +91,7 @@ export function NativeProvider({ id, onCancel }: Props) {
     setStatus('Checking local installation…');
     try {
       if (!await api.permissions.request({ permissions: ['nativeMessaging'] })) throw Error('Allow native messaging to continue.');
-      const info = await api.runtime.sendNativeMessage(host, { check: true });
+      const info = await api.runtime.sendMessage({ type: 'native_check', agent: id });
       if (info?.error) throw Error(info.error);
       if (info?.protocol !== (id === 'claude' ? 3 : 2) || !info.version || !info.guard || !info.isolated) throw Error('Update the WindowLLM plugin and start a new session.');
       if (!info.signedIn) throw Error('Plugin found. Sign in to ' + name + ' and check again.');
