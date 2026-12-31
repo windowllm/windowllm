@@ -12,6 +12,7 @@ export const test = base.extend<ExtensionFixtures>({
     const extensionPath = resolve(process.cwd(), 'packages/extension/dist');
     const context = await chromium.launchPersistentContext(testInfo.outputPath('profile'), {
       channel: 'chromium',
+      executablePath: process.env.WINDOWLLM_CHROMIUM,
       headless: true,
       args: [
         `--disable-extensions-except=${extensionPath}`,

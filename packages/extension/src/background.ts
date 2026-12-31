@@ -9,6 +9,8 @@
  * - Vault lock/unlock status
  */
 
+import { nativeProviders, nativeAdapter, type NativeProvider } from './native.js';
+import { reviewOnce } from './native-consent.js';
 import { VaultSession } from '@windowllm/protocol/vault-session';
 import { createAnthropicAdapter, createOpenAIAdapter, createOpenRouterAdapter, createOllamaAdapter, createGeminiAdapter } from '@windowllm/adapters';
 import type { ProviderAdapter, NormalizedRequest } from '@windowllm/adapters';
@@ -179,6 +181,7 @@ const vaultSession = new VaultSession();
 vaultSession.subscribe(() => {
   adapters.clear();
   cachedModels = null;
+  cancelNative();
   sessions.clear();
 });
 
@@ -215,6 +218,7 @@ interface Session {
   origin: string;
   model: LLMModel;
   adapter: ProviderAdapter;
+  native?: AbortController;
   systemPrompt?: string;
   tools: ToolDefinition[];
   page?: PageAccessOptions;
@@ -223,6 +227,57 @@ interface Session {
 
 // Active sessions
 const sessions = new Map<string, Session>();
+
+function cancelNative() {
+  for (const [id, session] of sessions) {
+    if (session.native) {
+      session.native.abort();
+      sessions.delete(id);
+    }
+  }
+}
+
+// Native access is an additional local grant. Never import it from a provider bundle.
+async function nativeGrant(origin: string, provider: NativeProvider) {
+  if (!extensionBrowser.runtime.connectNative || !/^https?:\/\//.test(origin)) return;
+  const key = STORAGE_PREFIX + provider.model.provider;
+  // Old Claude grants only permitted requests after individual review.
+  const sitesKey = key + (provider.model.provider === 'claude' ? 'SitesV2' : 'Sites');
+  const stored = await extensionBrowser.storage.local.get([sitesKey, key + 'Enabled']);
+  if (stored[key + 'Enabled'] !== true) return;
+  const mode = (stored[sitesKey] as Record<string, unknown> | undefined)?.[origin];
+  if (typeof mode !== 'string' || !/^(chat|personal(\+shell)?(\+mcp)?)$/.test(mode)) return;
+  if (!await extensionBrowser.permissions.contains({ permissions: ['nativeMessaging'] })) return;
+  if (await getRequireApproval() && !await hasPermission(origin)) return;
+  return mode;
+}
+
+async function modelsFor(origin: string) {
+  const models = [...await getModels()];
+  for (const provider of nativeProviders) {
+    if (await nativeGrant(origin, provider)) models.push(provider.model);
+  }
+  return models;
+}
+
+function nativeFor(modelId: string) {
+  return nativeProviders.find(provider => provider.model.id === modelId);
+}
+
+async function bindNative(origin: string, controller: AbortController, provider: NativeProvider): Promise<ProviderAdapter> {
+  const grant = await nativeGrant(origin, provider);
+  if (!grant) throw new Error('Enable the native agent for this site in extension settings.');
+  const verify = async () => {
+    if (await isVaultLocked() || await nativeGrant(origin, provider) !== grant || controller.signal.aborted) {
+      throw new Error('Native agent access expired.');
+    }
+  };
+  return nativeAdapter(extensionBrowser.runtime, provider, {
+    origin, verify, personal: grant !== 'chat',
+    capabilities: (['shell', 'mcp'] as const).filter(cap => grant.split('+').includes(cap)),
+    review: (action, signal) => reviewOnce(extensionBrowser, origin, action, signal, provider.model.name),
+  });
+}
 
 // Cached adapters
 let adapters: Map<string, ProviderAdapter> = new Map();
@@ -267,10 +322,12 @@ async function restoreSession(sessionId: string, origin: string): Promise<Sessio
   const stored = (await extensionBrowser.storage.session.get(key))[key] as StoredSession | undefined;
   if (!stored || stored.origin !== origin) return null;
 
-  const models = await getModels(); // ensures adapters are initialized
-  const model = models.find(m => m.id === stored.modelId) || models[0];
+  const models = await modelsFor(origin);
+  const model = models.find(m => m.id === stored.modelId);
   if (!model) return null;
-  const adapter = getAdapterForModel(model.id);
+  const provider = nativeFor(model.id);
+  const native = provider ? new AbortController() : undefined;
+  const adapter = native && provider ? await bindNative(origin, native, provider) : getAdapterForModel(model.id);
   if (!adapter) return null;
 
   const session: Session = {
@@ -278,6 +335,7 @@ async function restoreSession(sessionId: string, origin: string): Promise<Sessio
     origin: stored.origin,
     model,
     adapter,
+    native,
     systemPrompt: stored.systemPrompt,
     tools: stored.tools || [],
     page: stored.page,
@@ -421,7 +479,7 @@ async function handleSessionInit(
   },
   origin: string
 ): Promise<{ model: LLMModel; tools: ToolDefinition[] }> {
-  const models = await getModels();
+  const models = await modelsFor(origin);
 
   if (models.length === 0) {
     throw new Error('No models available. Please configure a provider in the extension settings.');
@@ -432,6 +490,9 @@ async function handleSessionInit(
 
   if (payload.options?.model) {
     const found = models.find(m => m.id === payload.options!.model);
+    if (!found && (/^(codex|claude)\//.test(payload.options.model) || nativeFor(model.id))) {
+      throw new Error('Requested model unavailable for this site.');
+    }
     if (found) {
       model = found;
     }
@@ -445,13 +506,18 @@ async function handleSessionInit(
   if (payload.options?.page && siteTools.length > 0) {
     throw new Error('Site-defined tools and page access cannot be combined in the same session.');
   }
+  if (nativeFor(model.id) && siteTools.some(tool => /^personal_/i.test(tool.name))) {
+    throw new Error('The personal_ prefix is reserved for local actions.');
+  }
   const reservedTool = siteTools.find(tool => isPageToolName(tool.name));
   if (reservedTool) {
     throw new Error(`Tool name ${reservedTool.name} is reserved for WindowLLM page tools.`);
   }
   const pageTools = payload.options?.page ? getPageToolDefinitions(payload.options.page) : [];
 
-  const adapter = getAdapterForModel(model.id);
+  const provider = nativeFor(model.id);
+  const native = provider ? new AbortController() : undefined;
+  const adapter = native && provider ? await bindNative(origin, native, provider) : getAdapterForModel(model.id);
   if (!adapter) {
     throw new Error(`No adapter available for model ${model.id}`);
   }
@@ -461,12 +527,14 @@ async function handleSessionInit(
     origin,
     model,
     adapter,
+    native,
     systemPrompt: payload.options?.systemPrompt,
     tools: siteTools,
     page: payload.options?.page,
     settings: payload.options?.settings,
   };
 
+  if (sessions.has(payload.sessionId)) throw new Error('Session already exists.');
   sessions.set(payload.sessionId, session);
   await persistSession(session);
 
@@ -534,6 +602,7 @@ async function handleCompletion(
     maxTokens: session.settings?.maxTokens,
     stopSequences: session.settings?.stopSequences,
     stream: payload.stream,
+    signal: session.native?.signal,
   };
 
   if (payload.stream) {
@@ -544,7 +613,9 @@ async function handleCompletion(
     const tabId = sender.tab?.id;
     // Route chunks back to the exact frame that made the request, so a sibling
     // (e.g. a cross-origin ad iframe) in the same tab cannot observe them.
-    const sendOptions = sender.frameId != null ? { frameId: sender.frameId } : undefined;
+    const sendOptions = sender.documentId && session.native
+      ? { documentId: sender.documentId }
+      : sender.frameId != null ? { frameId: sender.frameId } : undefined;
 
     try {
       for await (const chunk of session.adapter.stream(request)) {
@@ -635,21 +706,22 @@ async function handleCompletion(
 /**
  * Handle models list request
  */
-async function handleModelsList(): Promise<{ models: LLMModel[] }> {
-  const models = await getModels();
+async function handleModelsList(origin: string): Promise<{ models: LLMModel[] }> {
+  const models = await modelsFor(origin);
   return { models };
 }
 
-async function handleModelsGet(payload: { id?: string }): Promise<{ model: LLMModel | null }> {
-  const models = await getModels();
+async function handleModelsGet(origin: string, payload: { id?: string }): Promise<{ model: LLMModel | null }> {
+  const models = await modelsFor(origin);
   return { model: models.find(model => model.id === payload.id) ?? null };
 }
 
 async function handleModelsMatch(
+  origin: string,
   payload: { requirements?: { capabilities?: { required?: string[] } } },
 ): Promise<{ models: LLMModel[] }> {
   const requiredCapabilities = payload.requirements?.capabilities?.required ?? [];
-  const models = await getModels();
+  const models = await modelsFor(origin);
   return {
     models: models.filter(model => requiredCapabilities.every(capability =>
       Boolean(model.capabilities[capability as keyof typeof model.capabilities])
@@ -715,12 +787,12 @@ extensionBrowser.runtime.onMessage.addListener((message, sender, sendResponse) =
 
       // Origin is ALWAYS the browser-verified sender origin, never a value
       // taken from the message payload (which a page fully controls).
-      const origin = sender.url ? new URL(sender.url).origin : null;
+      const origin = sender.origin ?? (sender.url ? new URL(sender.url).origin : null);
 
       if (PROTECTED_MESSAGES.has(message.type)) {
         // Fail closed: a protected operation from a web page must carry a
         // resolvable origin to gate consent against.
-        if (!origin) {
+        if (!origin || origin === 'null') {
           return { error: 'Unable to determine request origin' };
         }
 
@@ -756,13 +828,13 @@ extensionBrowser.runtime.onMessage.addListener((message, sender, sendResponse) =
           return await handleSessionInit(message.payload, origin!);
 
         case 'models_list':
-          return await handleModelsList();
+          return await handleModelsList(origin!);
 
         case 'models_get':
-          return await handleModelsGet(message.payload ?? {});
+          return await handleModelsGet(origin!, message.payload ?? {});
 
         case 'models_match':
-          return await handleModelsMatch(message.payload ?? {});
+          return await handleModelsMatch(origin!, message.payload ?? {});
 
         case 'completion':
           return await handleCompletion(message.payload, sender, origin!);
@@ -773,6 +845,7 @@ extensionBrowser.runtime.onMessage.addListener((message, sender, sendResponse) =
           if (sessionId && origin) {
             const session = sessions.get(sessionId) ?? await restoreSession(sessionId, origin);
             if (session && session.origin === origin) {
+              session.native?.abort();
               sessions.delete(sessionId);
               if (extensionBrowser.storage.session) {
                 await extensionBrowser.storage.session.remove(SESSION_STORE_PREFIX + sessionId);
@@ -960,10 +1033,17 @@ extensionBrowser.runtime.onMessage.addListener((message, sender, sendResponse) =
 
 // Listen for storage changes to reload adapters
 extensionBrowser.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName === 'local' && (Object.keys(changes).some(key => /^windowllm:(codex|claude)(Sites(?:V2)?|Enabled)$/.test(key)) || changes[PERMISSIONS_KEY] || changes[SETTINGS_KEY])) {
+    cancelNative();
+  }
   if (areaName === 'local' && changes[PROVIDERS_KEY]) {
     cachedModels = null;
     initializeAdapters();
   }
+});
+
+extensionBrowser.permissions?.onRemoved?.addListener(removed => {
+  if (removed.permissions?.includes('nativeMessaging')) cancelNative();
 });
 
 // Initialize on install

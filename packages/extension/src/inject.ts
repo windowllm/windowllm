@@ -326,7 +326,7 @@ class ExtensionSession {
       stream: false,
       pageRun,
       options: this.options,
-    }) as CompletionResult & { error?: string };
+    }, /^(codex|claude)\//.test((this.model as { id?: string }).id ?? '') ? 250_000 : REQUEST_TIMEOUT_MS) as CompletionResult & { error?: string };
 
     if (result.error) {
       throw new Error(result.error);
@@ -424,6 +424,10 @@ class ExtensionSession {
             accumulated = chunk.accumulated || (accumulated + (chunk.text || ''));
             yield { type: 'text', text: chunk.text, accumulated };
           } else if (chunk.type === 'done') {
+            // Commit before yielding so a consumer can stop on done without losing tool calls.
+            this.appendInput(input);
+            const finalMessage = (chunk.result as CompletionResult | undefined)?.message;
+            this._messages.push(finalMessage ?? { role: 'assistant', content: accumulated });
             yield { type: 'done', result: chunk.result };
             break;
           }
@@ -434,9 +438,6 @@ class ExtensionSession {
         }
       }
 
-      // Add to history
-      this.appendInput(input);
-      this._messages.push({ role: 'assistant', content: accumulated });
     } finally {
       window.removeEventListener('windowllm:stream', streamHandler);
     }

@@ -91,6 +91,8 @@ Site (example.com)     Vault (windowllm.org)     LLM Provider
 | **Anthropic** | ✅ | ✅ | Full CORS support via `anthropic-dangerous-direct-browser-access` header |
 | **OpenRouter** | ✅ | ✅ | CORS enabled everywhere; also supports OAuth PKCE for keyless onboarding |
 | **OpenAI** | ✅ | ✅ | `api.openai.com` now sends CORS headers (as of 2026). De-facto, not contractual — error responses may be opaque in the browser |
+| **[Codex](https://github.com/windowllm/agent-plugins)** | ❌ | ✅ | User-connected local CLI via Native Messaging, with per-site access and separate personal action reviews |
+| **[Claude Code](https://github.com/windowllm/agent-plugins)** | ❌ | ✅ | Local CLI with per-site inference consent and separate action approvals. [Anthropic authentication restrictions](https://code.claude.com/docs/en/legal-and-compliance) apply. |
 | **Ollama** | ⚠️ | ✅ | Local; browser-direct only if the user sets `OLLAMA_ORIGINS`, so extension is the default path |
 | **LM Studio** | ⚠️ | ✅ | Local; supports CORS via a server-settings toggle / `lms server start --cors` (off by default) |
 

@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>WindowLLM | Codex</title>
+<link rel="stylesheet" href="native.css">
+<small>WindowLLM / Local agent</small>
+<h1>Codex</h1>
+<p id="intro">Use your ChatGPT subscription through the WindowLLM Codex plugin. Prompts and images go to OpenAI. Checking the connection requests browser access to native messaging.</p>
+<button id="check">Check connection</button>
+<output id="status" aria-live="polite"></output>
+<h2>Sites allowed to use Codex</h2>
+<p>Each entry covers one exact origin. The vault's site permissions also apply. Remove an entry to stop its access.</p>
+<ul id="sites"></ul>
+<form id="add">
+<label for="origin">Site origin</label>
+<input id="origin" type="url" required placeholder="https://example.com">
+<label><input id="personal" type="checkbox"> Let this site request personal actions</label>
+<div id="additional" hidden>
+<label><input id="shell" type="checkbox"> Request read-only shell commands</label>
+<label><input id="mcp" type="checkbox"> Request MCP discovery and tool calls</label>
+<p id="mcp-source">MCP uses servers configured in Codex.</p>
+<p>Shell commands can read files. MCP tools may change external data. Each command, lookup and tool call needs its own approval.</p>
+</div>
+<p>You'll review each personal action separately. Sharing a result lets both the agent and this site use it.</p>
+<p id="terms" hidden>Allowing this site lets it use your plan without per-request approval. Anthropic prohibits third-party developers from routing requests through users’ Free, Pro, Max or Ultra credentials on their behalf. Only allow authorized use under <a href="https://code.claude.com/docs/en/legal-and-compliance" target="_blank" rel="noreferrer">Anthropic’s terms and authentication rules</a>.</p>
+<button id="enable" disabled>Allow site</button>
+<output id="notice" role="alert"></output>
+</form>
+<details>
+<summary>Test a prompt</summary>
+<label for="prompt">This uses your subscription.</label>
+<textarea id="prompt" rows="3" maxlength="12000"></textarea>
+<button id="send" disabled>Send to Codex</button>
+<output id="answer" aria-live="polite"></output>
+</details>
+<p><a href="options.html">Vault settings</a></p>
+<script src="codex.js"></script>
+</html>
