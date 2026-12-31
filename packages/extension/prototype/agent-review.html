@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>WindowLLM | Review one action</title>
+<link rel="stylesheet" href="native.css">
+<small>WindowLLM / One-time permission</small>
+<h1 id="title">Review request</h1>
+<strong id="site"></strong>
+<p id="explain"></p>
+<section>
+<h2 id="label">Request details</h2>
+<pre id="detail" dir="ltr"></pre>
+<input type="file" id="file" hidden accept="text/plain,text/markdown,text/csv,application/json">
+</section>
+<button class="secondary" id="deny" autofocus>Deny</button>
+<button id="allow" disabled>Allow once</button>
+<output role="alert" id="error"></output>
+<script src="agent-review.js"></script>
+</html>

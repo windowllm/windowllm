@@ -1,4 +1,4 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { copyFile, readFile, writeFile } from 'node:fs/promises';
 import { basename, resolve } from 'node:path';
 
 const [manifestPath] = process.argv.slice(2);
@@ -24,6 +24,12 @@ const validVersion = components.length >= 1
 
 if (!validVersion) {
   throw new Error(`Invalid browser extension version: ${version}`);
+}
+
+if (manifest.optional_permissions?.includes('nativeMessaging')) {
+  for (const file of ['codex.html', 'codex.js', 'native.css', 'agent-review.html', 'agent-review.js']) {
+    await copyFile(resolve('prototype', file), resolve('dist', file));
+  }
 }
 
 manifest.version = version;

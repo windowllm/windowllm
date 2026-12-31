@@ -37,6 +37,7 @@ import { Badge } from './components/ui/badge';
 import { Switch } from './components/ui/switch';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from './components/ui/tabs';
 import { Landing } from './Landing';
+import { agents, type Agent, NativeProvider, useNativeProviders } from './NativeProvider.js';
 import { ProviderLogo } from './ProviderLogo';
 import { exportConfig, decryptConfig, applyConfig, type ImportMode } from './services/config-transfer';
 
@@ -120,7 +121,9 @@ export function VaultDashboard({ onNavigateHome, onSignOut, runtime = 'web' }: V
     return api.providers.test(id);
   }, [api]);
 
-  const isConfigured = providers.some(p => p.enabled);
+  const supportsNative = runtime === 'extension' && /^(chrome|moz)-extension:$/.test(location.protocol);
+  const connected = useNativeProviders(supportsNative);
+  const isConfigured = connected.length > 0 || providers.some(p => p.enabled);
 
   return (
     <div className="min-h-screen bg-background">
@@ -204,6 +207,8 @@ export function VaultDashboard({ onNavigateHome, onSignOut, runtime = 'web' }: V
               </Card>
             )}
 
+            {connected.map(id => <NativeProvider id={id} key={id} />)}
+
             {/* Provider list */}
             <div className="space-y-4">
               {providers.map((provider) => (
@@ -221,6 +226,7 @@ export function VaultDashboard({ onNavigateHome, onSignOut, runtime = 'web' }: V
             {/* Add provider */}
             {showAddProvider ? (
               <AddProviderCard
+                native={supportsNative ? (Object.keys(agents) as Agent[]).filter(id => !connected.includes(id)) : []}
                 onAdd={handleAddProvider}
                 onCancel={() => setShowAddProvider(false)}
                 runtime={runtime}
@@ -422,13 +428,15 @@ function ProviderCard({ provider, onUpdate, onDelete, onTest, runtime }: Provide
 }
 
 interface AddProviderCardProps {
+  readonly native: Agent[];
   onAdd: (config: Omit<StoredProviderConfig, 'id' | 'createdAt' | 'updatedAt'>) => void;
   onCancel: () => void;
   runtime: 'web' | 'extension';
 }
 
-function AddProviderCard({ onAdd, onCancel, runtime }: AddProviderCardProps) {
+function AddProviderCard({ native, onAdd, onCancel, runtime }: AddProviderCardProps) {
   const [type, setType] = useState<ProviderType>('openai');
+  const [agent, setAgent] = useState<Agent>();
   const [apiKey, setApiKey] = useState('');
   const [baseUrl, setBaseUrl] = useState('');
 
@@ -455,16 +463,21 @@ function AddProviderCard({ onAdd, onCancel, runtime }: AddProviderCardProps) {
           {(Object.keys(PROVIDER_INFO) as ProviderType[]).map((key) => (
             <Button
               key={key}
-              variant={type === key ? 'default' : 'outline'}
+              variant={!agent && type === key ? 'default' : 'outline'}
               className="flex-col h-20 gap-1"
-              onClick={() => setType(key)}
+              onClick={() => { setAgent(undefined); setType(key); }}
             >
               <ProviderLogo type={key} size={24} />
               <span className="text-xs">{PROVIDER_INFO[key].name}</span>
             </Button>
           ))}
+          {native.map(id => <Button key={id} variant={agent === id ? 'default' : 'outline'}
+            className="flex-col h-20 gap-1" onClick={() => setAgent(id)}>
+            <ProviderLogo type={id} size={24} />
+            <span className="text-xs">{agents[id].name}</span>
+          </Button>)}
         </div>
-
+        {agent ? <NativeProvider key={agent} id={agent} onCancel={onCancel} /> : <>
         {runtime === 'extension' ? (
           <div className="flex gap-3 p-4 rounded-lg bg-emerald-500/10 border border-emerald-500/30">
             <Check className="h-5 w-5 text-emerald-500 flex-shrink-0 mt-0.5" />
@@ -529,11 +542,12 @@ function AddProviderCard({ onAdd, onCancel, runtime }: AddProviderCardProps) {
             placeholder={type === 'ollama' ? 'http://localhost:11434' : 'Leave empty for default'}
           />
         </div>
+        </>}
       </CardContent>
-      <CardFooter className="flex justify-end gap-2">
+      {!agent && <CardFooter className="flex justify-end gap-2">
         <Button variant="outline" onClick={onCancel}>Cancel</Button>
         <Button onClick={handleSubmit}>Add Provider</Button>
-      </CardFooter>
+      </CardFooter>}
     </Card>
   );
 }

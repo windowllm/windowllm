@@ -1,0 +1,17 @@
+:root { color-scheme: dark; color: #e2e8f0; background: #0f172a; font: 16px/1.55 system-ui, sans-serif }
+body { max-width: 42rem; margin: 3rem auto; padding: 0 1.25rem 2rem; overflow-wrap: anywhere }
+h1,h2 { font-size: 1.5rem; line-height: 1.25; color: #f8fafc; margin: .75rem 0 }
+h2 { font-size: 1.1rem }
+small, a, strong { color: #facc65 }
+small { letter-spacing: .1em; text-transform: uppercase }
+p { color: #cbd5e1 }
+section, form, li { padding: 1rem; margin: 1rem 0; border: 1px solid #394760; background: #162238; border-radius: .7rem }
+ul { padding: 0; list-style: none }
+button, input, textarea { font: inherit; border: 1px solid #475569; border-radius: .45rem; padding: .6rem .85rem }
+textarea, input[type=url] { width: 100%; box-sizing: border-box; background: #0f172a; color: inherit; margin: .5rem 0 }
+button { background: #facc65; color: #0f172a; border-color: transparent; cursor: pointer; font-weight: 600; margin: .6rem .5rem .25rem 0 }
+button.secondary { color: inherit; background: #27364e; border-color: #475569 }
+button:disabled { opacity: .5; cursor: default }
+output, pre { display: block; white-space: pre-wrap; overflow-wrap: anywhere; margin: .75rem 0 }
+pre { background: #0f172a; padding: .6rem; max-height: 15rem; overflow: auto; unicode-bidi: isolate }
+label { display: block; margin: .6rem 0 }

@@ -7,6 +7,7 @@
     "build": "vite build",
     "build:with-ui": "vite build && node ../../scripts/prepare-extension-ui.mjs",
     "build:chrome": "npm run build:with-ui && node ../../scripts/prepare-extension-manifest.mjs manifest.json && cp -r icons dist/",
+    "build:codex": "npm run build:chrome && node prototype/build.mjs",
     "build:firefox": "npm run build:with-ui && node ../../scripts/prepare-extension-manifest.mjs manifest.firefox.json && cp -r icons dist/",
     "build:safari": "npm run build:with-ui && node ../../scripts/prepare-extension-manifest.mjs manifest.safari.json && cp -r icons dist/ && xcrun safari-web-extension-converter dist --app-name WindowLLM --bundle-identifier org.windowllm.WindowLLM --swift --macos-only --no-prompt --no-open --force --project-location safari-project && xcodebuild -project safari-project/WindowLLM/WindowLLM.xcodeproj -scheme WindowLLM -configuration Release build CONFIGURATION_BUILD_DIR=../build MARKETING_VERSION=${WINDOWLLM_EXTENSION_VERSION:-0.1.0} CURRENT_PROJECT_VERSION=${WINDOWLLM_EXTENSION_VERSION:-0.1.0} ARCHS=\"arm64 x86_64\" ONLY_ACTIVE_ARCH=NO",
     "build:safari:web": "npm run build:with-ui && node ../../scripts/prepare-extension-manifest.mjs manifest.safari.json && cp -r icons dist/",

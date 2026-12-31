@@ -35,7 +35,7 @@ export function ProviderLogo({
       </svg>
     );
   }
-  const path = PATHS[type];
+  const path = PATHS[type === 'codex' ? 'openai' : type === 'claude' ? 'anthropic' : type];
   if (!path) {
     // custom / unknown provider
     return <Settings width={size} height={size} className={className} aria-hidden="true" />;

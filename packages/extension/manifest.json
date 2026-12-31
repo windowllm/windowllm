@@ -1,5 +1,6 @@
 {
   "manifest_version": 3,
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA4AbtI1YMWduCDxK5aBrodBUVbmxMhG5VqH4eHW0DtIxy55Y4e9mwK/6R8O/zu1yayFV0ZTx8C5hqrY1cIG/0nvxSncwLUe39sTyTLAjQM3GO8MykWAvpREhaEKxZNCazCtzvW1Cx5V9eecGY/Kzea31dbpY7cs36O2OeLZ1dNwORd2s0xQQq1LqXOgLASAv6yykHH/PKUEHMJmTLk6bqgLUz71yc3jQPfNBaLgK8AnRs5LGk6sI6s4XzWlqycJAAECaSdbK7xS8ZHN1F9O5wJiEuMv4FfPJ74dDttBGZqNg+XhL4vGm3jRKvl+ham52/EUAX7ElRK2ZrPsiF5UXEQwIDAQAB",
   "name": "WindowLLM",
   "version": "0.1.0",
   "description": "Universal browser LLM API - giving users sovereignty over their AI",
@@ -8,6 +9,7 @@
     "48": "icons/icon-48.png",
     "128": "icons/icon-128.png"
   },
+  "optional_permissions": ["nativeMessaging"],
   "permissions": [
     "storage"
   ],

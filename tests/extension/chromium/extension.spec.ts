@@ -95,3 +95,26 @@ test('worker restart preserves the deadline and manual lock reaches every extens
   await expect(options.getByText('Unlock Your Vault', { exact: true })).toBeVisible();
   await expect(popup.getByText('Unlock Your Vault', { exact: true })).toBeVisible();
 });
+
+test('native provider setup uses the registered Chrome ID and copyable GitHub commands', async ({
+  context, extensionId, serviceWorker,
+}) => {
+  expect(extensionId).toBe('cinagdeelhdkebcpknminkbjkmcijkne');
+  const manifest = await serviceWorker.evaluate(() => chrome.runtime.getManifest());
+  expect(manifest.optional_permissions).toContain('nativeMessaging');
+  const page = await context.newPage();
+  await page.goto(`chrome-extension://${extensionId}/options.html`);
+  await page.locator('#extension-vault-passphrase').fill('fixture-passphrase');
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await button('Create Vault').click();
+  await button('Add Provider').click();
+  for (const [label, cli, install] of [['Codex', 'codex', 'add'], ['Claude Code', 'claude', 'install']]) {
+    await button(label).click();
+    await expect(page.locator('pre')).toHaveText(
+      `${cli} plugin marketplace add windowllm/agent-plugins && ${cli} plugin ${install} windowllm@windowllm`,
+    );
+    await button('Copy command').click();
+    await expect(page.getByText('Copied', { exact: true })).toBeVisible();
+    await expect(button('Add ' + label)).toBeDisabled();
+  }
+});
